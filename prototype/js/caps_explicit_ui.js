@@ -1,4 +1,4 @@
-(() => {
+const CapsMappingUI = (() => {
     'use strict';
     const $=id=>document.getElementById(id);
     const root=$('tab-caps'), template=$('caps-mapping-template');
@@ -11,12 +11,13 @@
     const form=$('caps-map-form'), message=$('caps-map-status'), preview=$('caps-map-preview');
     const table=$('caps-map-table'), bindingArea=$('caps-map-bindings');
     let source=null, database=null, result=null, sourceVersion=0, dbVersion=0, liveRun=null;
+    const saved=new Map();
     const option=(list,label,value)=>list.append(new Option(label,value));
     const fail=e=>{message.textContent=e.message;};
-    function clearResult(){result=null;$('caps-map-evidence').disabled=true;preview.replaceChildren();}
+    function clearResult(){result=null;$('caps-map-evidence').disabled=true;preview.replaceChildren();document.dispatchEvent(new Event('caps-mapping-invalidated'));}
     const changed=()=>{clearResult();if(source)message.textContent='Ready to preview the current settings.';};
     function sourceControls(s) {
-        source=s; table.replaceChildren();option(table,'Select the physical matrix','');
+        saved.clear();showSaved();source=s; table.replaceChildren();option(table,'Select the physical matrix','');
         if(s)for(const t of s.tables)option(table,t.number+' · '+t.part+' · '+(t.title||'(untitled)'),t.id);
         changed();
     }
@@ -62,7 +63,7 @@
     $('caps-map-profile').onchange=refreshBindings;
     $('caps-map-db').onchange=async e=>{
         const f=e.target.files[0],token=++dbVersion;
-        database=null;refreshBindings();clearResult();
+        database=null;saved.clear();showSaved();refreshBindings();clearResult();
         try {
             if(!f) return;
             if(f.size>32*1024*1024)throw Error('DB snapshot exceeds the import limit.');
@@ -109,4 +110,30 @@
         const a=document.createElement('a');a.href=url;a.download='caps-mapping-evidence.json';a.click();
         setTimeout(()=>URL.revokeObjectURL(url),30000);
     };
+    function showSaved() {
+        $('caps-map-saved').textContent=saved.size+' reviewed matrices selected.';
+        $('caps-map-combine').disabled=!saved.size;
+        $('caps-map-clear-saved').disabled=!saved.size;
+    }
+    $('caps-map-add').onclick=()=>{
+        const x=result;
+        if(!x?.plan?.tableId||(liveRun&&WordPreservationUI.get()!==liveRun))return;
+        saved.set(x.plan.tableId,x);showSaved();
+    };
+    $('caps-map-clear-saved').onclick=()=>{saved.clear();showSaved();clearResult();};
+    $('caps-map-combine').onclick=()=>{
+        clearResult();
+        try {
+            if(!source||(liveRun&&WordPreservationUI.get()!==liveRun))throw Error('Load or refresh the structured source.');
+            if([...saved.values()].some(p=>p.profile!==$('caps-map-profile').value))
+                throw Error('Saved matrices use a different layout. Use that layout or clear the saved selection.');
+            result=CapsExplicit.combine([...saved.values()]);
+            message.textContent=result.records.length+' combined candidates · '+result.issues.length+
+                ' input issues · '+result.exclusions.length+' explicit exclusions · '+result.unclassifiedTables.length+' tables not mapped. Field evidence is in the download.';
+            $('caps-map-evidence').disabled=false;
+        }catch(error){fail(error);}
+    };
+    showSaved();
+
+    return {get:()=>result&&(!liveRun||WordPreservationUI.get()===liveRun)?result:null};
 })();

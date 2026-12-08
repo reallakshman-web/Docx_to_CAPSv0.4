@@ -56,6 +56,9 @@ const CapsExplicit = (() => {
                     (Number.isInteger(v)&&!Number.isSafeInteger(v))))throw Error('Invalid DB field '+name+' on record '+(index+1)+'.');
                 fields.add(name);
             }
+            for(const [name,unit] of Object.entries(record.units||{})) {
+                if(!Object.hasOwn(record.values,name)||typeof unit!=='string'||!unit.trim())throw Error('Invalid DB unit for '+name+' on record '+(index+1)+'.');
+            }
             const k=key(record.mesc,record.dn), matches=rows.get(k)||[];
             matches.push({record,index:index+1});rows.set(k,matches);
         });
@@ -119,7 +122,7 @@ const CapsExplicit = (() => {
                 const bind=bindings[column];
                 if(!bind)return {column,status:'unmapped',value:null};
                 const evidence={authority:db.authority,version:db.version,digest:db.digest,column:bind,
-                    sourceKey:{mesc:candidate.mesc,dn:candidate.dn},records:matches.map(m=>m.index)};
+                    sourceKey:{mesc:candidate.mesc,dn:candidate.dn},records:matches.map(m=>m.index),unit:matches.length===1?matches[0].record.units?.[bind]??null:null};
                 if(matches.length!==1)return {column,status:matches.length?'ambiguous-db-key':'no-db-match',value:null,evidence};
                 const values=matches[0].record.values;
                 if(!Object.hasOwn(values,bind))return {column,status:'no-db-field',value:null,evidence};
@@ -133,5 +136,26 @@ const CapsExplicit = (() => {
             unclassifiedTables:source.tables.filter(t=>t.id!==chosen.id).map(({id,part,path})=>({id,part,path})),
             db:db?{digest:db.digest,version:db.version,authority:db.authority}:null};
     }
-    return {profiles,readSource,readDb,map};
+    function combine(previews) {
+        if(!Array.isArray(previews)||previews.length===0)throw Error('Add at least one reviewed matrix.');
+        const base=previews[0], selected=new Set(), labels=new Map();
+        for(const part of previews) {
+            if(part.schema!=='caps-explicit-preview/v1'||part.wordSha!==base.wordSha||part.htmlSha!==base.htmlSha||
+                part.profile!==base.profile||part.db?.digest!==base.db?.digest||!part.plan?.tableId)
+                throw Error('Reviewed matrices must use one current source, CAPS layout, and DB snapshot.');
+            if(selected.has(part.plan.tableId))throw Error('A physical table was selected twice.');
+            selected.add(part.plan.tableId);
+            labels.set(part.plan.tableId,part.plan);
+        }
+        const records=previews.flatMap(part=>part.records.map(r=>({...r,tableId:part.plan.tableId})));
+        const seen=new Map();
+        records.forEach(r=>{const k=key(r.mesc,r.dn);seen.set(k,(seen.get(k)||0)+1);});
+        for(const r of records)if(seen.get(key(r.mesc,r.dn))>1)r.disposition='duplicate-source-key';
+        return {...base,plan:{profile:base.profile,matrices:[...labels.values()]},records,
+            issues:previews.flatMap(part=>part.issues.map(x=>({...x,tableId:part.plan.tableId}))),
+            exclusions:previews.flatMap(part=>part.exclusions.map(x=>({...x,tableId:part.plan.tableId}))),
+            unclassifiedTables:base.unclassifiedTables.filter(x=>!selected.has(x.id))};
+    }
+
+    return {profiles,readSource,readDb,map,combine};
 })();

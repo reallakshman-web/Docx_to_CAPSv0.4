@@ -1,0 +1,97 @@
+/* Two serializations of the same explicit typed CAPS rows. No inferred blanks. */
+const CapsTypedExport = (() => {
+    'use strict';
+    const types=new Set(['text','identifier','integer','decimal']);
+    const illegalXml=/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+    const xml=s=>String(s).replace(/[&<>"'\r]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;','\r':'&#13;'})[c]);
+    function checkPolicy(spec,columns,profile){
+        if(spec?.schema!=='caps-export/v1'||spec.profile!==profile||typeof spec.name!=='string'||!spec.name.trim()||
+            typeof spec.authority!=='string'||!spec.authority.trim()||typeof spec.version!=='string'||!spec.version.trim()||!Array.isArray(spec.fields)||
+            spec.fields.length!==columns.length)throw Error('Supply a named and versioned authority profile for the selected layout.');
+        spec.fields.forEach((f,i)=>{
+            if(f?.column!==columns[i]||!types.has(f.type)||typeof f.allowBlank!=='boolean'||
+                (f.unit!==undefined&&(typeof f.unit!=='string'||!f.unit.trim())))
+                throw Error('Invalid policy for ordered column '+columns[i]+'.');
+            if((f.column==='MESC number'&&f.type!=='identifier')||
+                (f.column==='Size 1 (DN)'&&(f.type!=='integer'||f.unit!=='DN')))
+                throw Error('MESC must be an identifier; Size 1 (DN) must be an integer in DN.');
+        });
+    }
+    const wellFormedText=s=>typeof s==='string'&&!illegalXml.test(s)&&s.length<=32767;
+    function validScalar(value,type){
+        if (type==='identifier') return wellFormedText(value)&&value.trim().length>0;
+        if (type==='text') return wellFormedText(value);
+        if (typeof value!=='number'||!Number.isFinite(value)||Object.is(value,-0))return false;
+        if (type==='integer'&&!Number.isSafeInteger(value))return false;
+        // Excel reliably preserves 15 significant digits. Do not silently round.
+        return String(Math.abs(value)).split('e')[0].replace('.','').replace(/^0+|0+$/g,'').length<=15;
+    }
+    async function prepare(preview,raw){
+        if(preview?.schema!=='caps-explicit-preview/v1')throw Error('Run current explicit mapping first.');
+        if(typeof raw!=='string'||raw.length>1048576)throw Error('Export profile exceeds the allowed size.');
+        const spec=JSON.parse(raw);
+        checkPolicy(spec,preview.columns,preview.profile);
+        const accepted=[], rejected=[];
+        for (const r of preview.records){
+            const problems=[];
+            if(r.disposition==='duplicate-source-key')problems.push({reason:'Duplicate source key.'});
+            const cells=spec.fields.map(f=>{
+                const x=r.fields.find(e=>e.column===f.column);
+                if(x?.status==='explicit-db-null'&&f.allowBlank)return null;
+                if(x?.status!=='mapped'||(x.value===''&&!f.allowBlank)||!validScalar(x.value,f.type)||
+                    (f.unit!==undefined&&(x.unit??x.evidence?.unit)!==f.unit)){
+                    problems.push({column:f.column,reason:'Unresolved value, disallowed blank, type mismatch, or unverified unit.',evidence:x});
+                    return null;
+                }
+                return x.value;
+            });
+            if(problems.length)rejected.push({mesc:r.mesc,dn:r.dn,source:r.source,problems});
+            else accepted.push({mesc:r.mesc,dn:r.dn,cells,fieldEvidence:r.fields});
+        }
+        return {schema:'caps-export-evidence/v1',wordSha:preview.wordSha,htmlSha:preview.htmlSha,db:preview.db,
+            policy:{name:spec.name,authority:spec.authority,version:spec.version,digest:await XYInventory.hash(raw),fields:spec.fields},
+            columns:preview.columns,accepted,rejected,issues:preview.issues,explicitExclusions:preview.exclusions,
+            unclassifiedTables:preview.unclassifiedTables,
+            partial:!!(rejected.length||preview.issues.length||preview.unclassifiedTables.length)};
+    }
+    function matrix(run){
+        if(!run.accepted.length)throw Error('No rows satisfy the selected export policy; use the exception report.');
+        return [run.columns,...run.accepted.map(x=>x.cells)];
+    }
+    function csv(run){
+        const rows=matrix(run);
+        // Do not alter data with apostrophe prefixes or emit spreadsheet formulas.
+        if(rows.some(r=>r.some(x=>typeof x==='string'&&/^\s*[=+\-@]/u.test(x))))
+            throw Error('CSV includes text that spreadsheet apps may interpret as formulas. XLSX retains it as literal text.');
+        const field=v=>v===null?'':typeof v==='number'?String(v):'"'+v.replace(/"/g,'""')+'"';
+        return '\uFEFF'+rows.map(r=>r.map(field).join(',')).join('\r\n')+'\r\n';
+    }
+    const colRef=i=>{
+        let out='';
+        for(let col=i+1;col;col=Math.floor((col-1)/26))out=String.fromCharCode(65+(col-1)%26)+out;
+        return out;
+    };
+    async function xlsx(run){
+        const rows=matrix(run);
+        if(rows.length>1048576)throw Error('The selected result exceeds one Excel sheet.');
+        const zip=new JSZip(), main='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+        const rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const pkg='http://schemas.openxmlformats.org/package/2006/relationships';
+        zip.file('[Content_Types].xml','<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'+
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'+
+            '<Default Extension="xml" ContentType="application/xml"/>'+
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>');
+        zip.file('_rels/.rels','<Relationships xmlns="'+pkg+'"><Relationship Id="rId1" Type="'+rel+'/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+        zip.file('xl/workbook.xml','<workbook xmlns="'+main+'" xmlns:r="'+rel+'"><sheets><sheet name="CAPS" sheetId="1" r:id="rId1"/></sheets></workbook>');
+        zip.file('xl/_rels/workbook.xml.rels','<Relationships xmlns="'+pkg+'"><Relationship Id="rId1" Type="'+rel+'/worksheet" Target="worksheets/sheet1.xml"/></Relationships>');
+        zip.file('xl/worksheets/sheet1.xml','<worksheet xmlns="'+main+'"><sheetData>'+
+            rows.map((row,ri)=>'<row r="'+(ri+1)+'">'+row.map((v,ci)=>{
+                const at=' r="'+colRef(ci)+(ri+1)+'"';
+                return v===null?'<c'+at+'/>':typeof v==='number'?'<c'+at+' t="n"><v>'+v+'</v></c>':
+                    '<c'+at+' t="inlineStr"><is><t xml:space="preserve">'+xml(v.replace(/_x[0-9a-fA-F]{4}_/g,x=>'_x005F_'+x.slice(1)))+'</t></is></c>';
+            }).join('')+'</row>').join('')+'</sheetData></worksheet>');
+        return zip.generateAsync({type:'uint8array',compression:'DEFLATE'});
+    }
+    return {prepare,csv,xlsx};
+})();
