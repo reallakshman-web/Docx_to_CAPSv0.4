@@ -31,6 +31,9 @@ const CapsTypedExport = (() => {
         if(typeof raw!=='string'||raw.length>1048576)throw Error('Export profile exceeds the allowed size.');
         const spec=JSON.parse(raw);
         checkPolicy(spec,preview.columns,preview.profile);
+        const provisional=preview.db?.basis==='benchmark-provisional';
+        if(provisional!==(spec.basis==='benchmark-provisional'))
+            throw Error('Use the matching provisional export profile with a benchmark catalog, or use ordinary inputs for an ordinary export.');
         const accepted=[], rejected=[];
         for (const r of preview.records){
             const problems=[];
@@ -53,7 +56,7 @@ const CapsTypedExport = (() => {
             policy:{name:spec.name,authority:spec.authority,version:spec.version,digest:await XYInventory.hash(raw),fields:spec.fields},
             columns:preview.columns,accepted,rejected,assemblyUses:uses,issues:preview.issues,explicitExclusions:preview.exclusions,
             unclassifiedTables:preview.unclassifiedTables,
-            partial:!!(uses.some(x=>x.disposition!=='catalog-linked')||rejected.length||preview.issues.length||preview.unclassifiedTables.length)};
+            provisional,partial:!!(provisional||uses.some(x=>x.disposition!=='catalog-linked')||rejected.length||preview.issues.length||preview.unclassifiedTables.length)};
     }
     function matrix(run){
         if(!run.accepted.length)throw Error('No rows satisfy the selected export policy; use the exception report.');

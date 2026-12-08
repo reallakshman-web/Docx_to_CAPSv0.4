@@ -395,6 +395,28 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
   await cat([joint(80),joint(100)]);v=await preview();
   check('two exact description candidates with different DNs stay ambiguous',v.records.length===0&&
     v.assemblyUses[0].disposition==='ambiguous-catalog-component'&&v.assemblyUses[0].catalogRecords.length===2);
+  const provisional=await p.evaluate(async()=>{
+    const {converted,report}=WordPreservationUI.get(), src=await CapsExplicit.readSource(converted.html,report);
+    const base={profile:'caps-30',firstRow:1,lastRow:2,marker:'-',mode:'thermowell',family:'LI',mescColumn:2,stemLengthColumn:1,
+      tableId:src.tables[2].id,contextTableId:src.tables[0].id,contextRow:1,contextColumn:1,
+      stemHeaderTableId:src.tables[1].id,stemHeaderRow:1,
+      classProfile:{schema:'caps-class/v1',layout:'caps-30',classId:'TEST',revision:'M',authority:'Fixture',version:'1',caMm:'0',rating:'150',caInPlaces:null},
+      dbBindings:{'Short name':'code'}};
+    const spec={schema:'caps-db/v2',basis:'benchmark-provisional',sourceSha:src.revision,referenceSha:'b'.repeat(64),referenceRevision:'L',
+      classId:'TEST',revision:'M',authority:'Benchmark fixture',version:'1',
+      rows:[{mesc:'0123450071',family:'LI',kind:'single',dn:40,component:'Thermowell DN 40',referenceRow:17,values:{code:'TEST-CODE'}}]};
+    const db=await CapsExplicit.readDb(JSON.stringify(spec)), ok=CapsExplicit.map(src,base,db);
+    const wrong=CapsExplicit.map(src,base,await CapsExplicit.readDb(JSON.stringify({...spec,sourceSha:'a'.repeat(64)})));
+    const f=r=>r.records[0].fields.find(x=>x.column==='Short name');
+    const policy={schema:'caps-export/v1',profile:'caps-30',name:'Fixture',authority:'Fixture',version:'1',fields:ok.columns.map(column=>({column,
+      type:column==='MESC number'?'identifier':column==='Size 1 (DN)'?'integer':'text',allowBlank:true,...(column==='Size 1 (DN)'?{unit:'DN'}:{})}))};
+    let refused=false;
+    try{await CapsTypedExport.prepare(ok,JSON.stringify(policy));}catch(e){refused=/matching provisional/.test(e.message);}
+    const run=await CapsTypedExport.prepare(ok,JSON.stringify({...policy,basis:'benchmark-provisional'}));
+    return [f(ok).value,f(ok).evidence.referenceRows[0],f(wrong).status,refused,run.provisional,run.partial,db.assemblies.size];
+  });
+  check('provisional catalog binds the exact source and workbook row, does not resolve assemblies, and needs the provisional policy',
+    assert.deepEqual(provisional,['TEST-CODE',17,'benchmark-source-mismatch',true,true,true,0])===undefined);
   check('no uncaught browser errors',!errors.length);
   console.log(JSON.stringify({checks,total:checks.length}));
  }finally{await browser.close();}

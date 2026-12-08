@@ -204,6 +204,27 @@ const CapsMappingUI = (() => {
             saved.push(x);showSaved();
         } catch(e){fail(e);}
     };
+    $('caps-map-load-selections').onclick=async()=>{
+        const file=$('caps-map-selection-file').files[0], current=source, db=database, currentDB=dbVersion;
+        if(!file||!current){fail(Error('Load a structured source and a saved selections file first.'));return;}
+        try{
+            if(file.size>1048576)throw Error('Saved selections exceed the allowed size.');
+            const snapshot=JSON.stringify(activeProfile()), pack=JSON.parse(await file.text());
+            if(source!==current||dbVersion!==currentDB||snapshot!==JSON.stringify(activeProfile()))return;
+            const profile=activeProfile();
+            if(pack?.schema!=='caps-selection-set/v1'||pack.sourceSha!==current.revision||pack.layout!==value('profile')||
+                !profile||db?.basis!=='benchmark-provisional'||db.sourceSha!==current.revision||db.classId!==profile.classId||db.revision!==profile.revision||
+                !Array.isArray(pack.plans)||!pack.plans.length||pack.plans.length>250||!pack.bindings||typeof pack.bindings!=='object'||Array.isArray(pack.bindings))
+                throw Error('Saved selections, class profile, provisional catalog and structured source must match.');
+            const tableId=n=>current.tables.find(t=>t.number===n)?.id;
+            const parts=pack.plans.map(({tableIndex,contextIndex,headerIndex,...rule})=>CapsExplicit.map(current,
+                {...rule,tableId:tableId(tableIndex),contextTableId:contextIndex===undefined?undefined:tableId(contextIndex),
+                    stemHeaderTableId:headerIndex===undefined?undefined:tableId(headerIndex),profile:pack.layout,classProfile:profile,dbBindings:pack.bindings},db));
+            CapsExplicit.validateSelections(parts);
+            saved.splice(0,saved.length,...parts);showSaved();
+            $('caps-map-combine').click();
+        }catch(e){fail(e);}
+    };
     $('caps-map-clear-saved').onclick=()=>{saved.length=0;showSaved();clearResult();};
     $('caps-map-combine').onclick=()=>{
         clearResult();

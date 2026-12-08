@@ -49,6 +49,11 @@ const CapsExplicit = (() => {
             typeof value.authority!=='string' || !value.authority.trim() || !Array.isArray(value.rows))
             throw Error('DB snapshot must declare schema, version, authority, and rows.');
         const contextual=value.schema==='caps-db/v2';
+        const provisional=value.basis==='benchmark-provisional';
+        const digestPattern=/^[a-f0-9]{64}$/;
+        if(value.basis!==undefined&&(!contextual||!provisional||!digestPattern.test(value.sourceSha??'')||
+            !digestPattern.test(value.referenceSha??'')||typeof value.referenceRevision!=='string'||!value.referenceRevision.trim()))
+            throw Error('A provisional catalog needs a pinned source, reference workbook, and reference revision.');
         const exactText=x=>typeof x==='string'&&x.length>0&&x===x.trim();
         const positive=x=>Number.isSafeInteger(x)&&x>0;
         if(contextual&&(!exactText(value.classId)||!exactText(value.revision)))
@@ -72,9 +77,11 @@ const CapsExplicit = (() => {
                 if(!Object.hasOwn(record.values,name)||typeof unit!=='string'||!unit.trim())throw Error('Invalid DB unit for '+name+' on record '+(index+1)+'.');
             }
             const k=contextual?contextKey(record):key(record.mesc,record.dn), matches=rows.get(k)||[];
+            if(provisional&&(!Number.isSafeInteger(record.referenceRow)||record.referenceRow<2))
+                throw Error('A provisional catalog row needs its workbook row number.');
             const entry={record,index:index+1};
             matches.push(entry);rows.set(k,matches);
-            if(contextual&&record.kind==='single'&&record.component){
+            if(contextual&&!provisional&&record.kind==='single'&&record.component){
                 const a=assemblyKey(record.mesc,record.family,record.component);
                 const candidates=assemblies.get(a)||[];
                 candidates.push(entry);assemblies.set(a,candidates);
@@ -83,7 +90,8 @@ const CapsExplicit = (() => {
                 other.push(entry);assembliesAcrossFamilies.set(across,other);
             }
         });
-        return {schema:value.schema,classId:value.classId,revision:value.revision,version:value.version,authority:value.authority,digest:await XYInventory.hash(raw),rows,assemblies,assembliesAcrossFamilies,fields};
+        return {schema:value.schema,classId:value.classId,revision:value.revision,version:value.version,authority:value.authority,digest:await XYInventory.hash(raw),rows,assemblies,assembliesAcrossFamilies,fields,
+            ...(provisional?{basis:value.basis,sourceSha:value.sourceSha,referenceSha:value.referenceSha,referenceRevision:value.referenceRevision}:{})};
     }
     function map(source, plan, db=null) {
         const columns=profiles[plan.profile];
@@ -91,6 +99,8 @@ const CapsExplicit = (() => {
         const classProfile=plan.classProfile?CapsClassProfile.check(plan.classProfile):null;
         if(classProfile&&classProfile.layout!==plan.profile)throw Error('Class profile uses a different CAPS layout.');
         const catalogMismatch=db?.schema==='caps-db/v2'&&(!classProfile||db.classId!==classProfile.classId||db.revision!==classProfile.revision);
+        const provisionalMismatch=db?.basis==='benchmark-provisional'&&db.sourceSha!==source.revision;
+        const invalidCatalog=catalogMismatch||provisionalMismatch;
         const mode=plan.mode||'matrix';
         if(!['matrix','pair','range','bolt','thermowell','assembly'].includes(mode))throw Error('Select a supported source layout.');
         const chosen=source.tables.find(t=>t.id===plan.tableId);
@@ -219,9 +229,9 @@ const CapsExplicit = (() => {
                         issues.push({...witness,reason:'Assembly quantity must be an explicit positive whole number.'});continue;
                     }
                     const index=family?db?.assemblies:db?.assembliesAcrossFamilies;
-                    const hits=catalogMismatch?[]:index?.get(assemblyKey(mesc,family,component.raw))||[];
-                    const disposition=catalogMismatch?'catalog-class-revision-mismatch':
-                        db?.schema!=='caps-db/v2'?'approved-catalog-required':hits.length===1?'catalog-linked':
+                    const hits=invalidCatalog?[]:index?.get(assemblyKey(mesc,family,component.raw))||[];
+                    const disposition=provisionalMismatch?'benchmark-source-mismatch':catalogMismatch?'catalog-class-revision-mismatch':
+                        db?.basis==='benchmark-provisional'?'approved-catalog-required':db?.schema!=='caps-db/v2'?'approved-catalog-required':hits.length===1?'catalog-linked':
                         hits.length?'ambiguous-catalog-component':'no-exact-catalog-component';
                     const selection=hits.length===1?hits[0]:null;
                     const use={...witness,tableId:chosen.id,mesc,family,component:component.raw,quantity:+quantity.raw,
@@ -249,7 +259,7 @@ const CapsExplicit = (() => {
             const matchKey=contextKey(candidate), duplicate=counts.get(matchKey)>1;
             const contextual=db?.schema==='caps-db/v2';
             const useV1=!classProfile&&candidate.kind==='single'&&!candidate.family&&!candidate.component;
-            const matches=contextual?(catalogMismatch?[]:db.rows.get(matchKey)||[]):useV1?db?.rows.get(key(candidate.mesc,candidate.dn))||[]:[];
+            const matches=contextual?(invalidCatalog?[]:db.rows.get(matchKey)||[]):useV1?db?.rows.get(key(candidate.mesc,candidate.dn))||[]:[];
             const fields=columns.map(column=>{
                 const explicit=(value,type,rule,sources,unit)=>({column,status:'mapped',type,value,rule,sources,...(unit?{unit}:{})});
                 const notApplicable=()=>({column,status:'explicit-source-null',value:null,rule:'not applicable for confirmed row layout'});
@@ -259,6 +269,10 @@ const CapsExplicit = (() => {
                     evidence:{...candidate.assemblyUses[0].catalog,records:candidate.assemblyUses[0].catalogRecords}};
                 if(column==='Size 1 (DN)')return candidate.dn===null?notApplicable():explicit(candidate.dn,'integer',
                     mode==='range'?'configured run series within explicit inclusive bounds':mode==='thermowell'?'explicit DN in thermowell title':'explicit run or DN header',candidate.witnesses.run,'DN');
+                if(db?.basis==='benchmark-provisional'&&(
+                    (column==='Size 2 (DN)'&&candidate.kind!=='pair')||
+                    (['Pipe dia (DN)','Number of bolts','Bolt length (mm)','Bolt dia (in)'].includes(column)&&candidate.kind!=='bolt')))
+                    return notApplicable();
                 if(column==='Size 2 (DN)'&&candidate.kind==='pair')return explicit(candidate.branchDn,'integer','explicit branch DN',candidate.witnesses.branch,'DN');
                 if(column==='Pipe dia (DN)'&&candidate.kind==='bolt')return explicit(candidate.pipeDn,'integer','explicit bolt table pipe DN',candidate.witnesses.pipe,'DN');
                 if(column==='Number of bolts'&&candidate.boltCount!==null)return explicit(candidate.boltCount,'integer','explicit bolt count',[candidate.witnesses.boltCount]);
@@ -270,7 +284,9 @@ const CapsExplicit = (() => {
                 if(!bind)return {column,status:'unmapped',value:null};
                 const evidence={authority:db.authority,version:db.version,digest:db.digest,column:bind,
                     sourceKey:contextual?JSON.parse(matchKey):{mesc:candidate.mesc,dn:candidate.dn},
-                    records:matches.map(m=>m.index),unit:matches.length===1?matches[0].record.units?.[bind]??null:null};
+                    records:matches.map(m=>m.index),
+                    ...(db.basis?{basis:db.basis,referenceSha:db.referenceSha,referenceRevision:db.referenceRevision,referenceRows:matches.map(m=>m.record.referenceRow)}:{}),unit:matches.length===1?matches[0].record.units?.[bind]??null:null};
+                if(provisionalMismatch)return {column,status:'benchmark-source-mismatch',value:null,evidence};
                 if(catalogMismatch)return {column,status:'catalog-class-revision-mismatch',value:null,evidence};
                 if(!contextual&&!useV1)return {column,status:'contextual-catalog-required',value:null,evidence};
                 if(matches.length!==1)return {column,status:matches.length?'ambiguous-db-key':'no-db-match',value:null,evidence};
@@ -285,9 +301,11 @@ const CapsExplicit = (() => {
         const selection={tableId:chosen.id,firstRow:first,lastRow:last,firstColumn:left,lastColumn:right};
         return {schema:'caps-explicit-preview/v1',profile:plan.profile,classProfile,selection,wordSha:source.revision,htmlSha:source.htmlSha256,
             plan,columns,records:reconcile(records),issues,exclusions,assemblyUses:uses,
-            warnings:catalogMismatch?['Catalog class or revision differs from this profile; catalog fields remain unresolved.']:[],
+            warnings:[...(catalogMismatch?['Catalog class or revision differs from this profile; catalog fields remain unresolved.']:[]),
+                ...(provisionalMismatch?['Provisional catalog belongs to a different source document.']:[]),
+                ...(db?.basis?['Benchmark catalog: provisional values only, not approved for production.']:[])],
             unclassifiedTables:source.tables.filter(t=>t.id!==chosen.id&&t.id!==plan.contextTableId&&t.id!==plan.stemHeaderTableId).map(({id,part,path})=>({id,part,path})),
-            db:db?{digest:db.digest,version:db.version,authority:db.authority}:null};
+            db:db?{digest:db.digest,authority:db.authority,version:db.version,basis:db.basis,referenceSha:db.referenceSha,sourceSha:db.sourceSha,referenceRevision:db.referenceRevision}:null};
     }
     function reconcile(records){
         const byKey=new Map(), result=[];

@@ -24,6 +24,7 @@
             pending={preview,evidence};
             message.textContent=evidence.accepted.length+' rows exportable · '+evidence.rejected.length+' rejected · '+
                 evidence.issues.length+' source issues · '+evidence.unclassifiedTables.length+' unmapped tables. '+
+                (evidence.provisional?'Provisional benchmark output, not approved for production. ':'')+
                 (evidence.partial?'Partial output, not a complete conversion.':'Selected scope accounted for.');
             buttons[0].disabled=buttons[1].disabled=!evidence.accepted.length;
             buttons[2].disabled=false;
@@ -36,7 +37,7 @@
     async function write(format){
         const run=pending;
         if(!run||run.preview!==CapsMappingUI.get()){remove();return;}
-        const stem=run.evidence.partial?'CAPS_PARTIAL':'CAPS';
+        const stem=run.evidence.provisional?(run.evidence.partial?'CAPS_PROVISIONAL_PARTIAL':'CAPS_PROVISIONAL'):(run.evidence.partial?'CAPS_PARTIAL':'CAPS');
         try {
             const file=format==='xlsx'?await CapsTypedExport.xlsx(run.evidence):CapsTypedExport.csv(run.evidence);
             const bytes=typeof file==='string'?new TextEncoder().encode(file):file;
