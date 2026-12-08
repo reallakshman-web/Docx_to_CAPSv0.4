@@ -43,15 +43,18 @@ const CapsMappingUI = (() => {
         } catch(e){if(token===sourceVersion)fail(e);}
     }
     function refreshBindings() {
+        const previous=Object.fromEntries([...bindingArea.querySelectorAll('select')].map(s=>[s.dataset.capsColumn,s.value]));
         bindingArea.replaceChildren();
         const cols=CapsExplicit.profiles[$('caps-map-profile').value]||[];
         if(!database)return;
         for(const name of cols) {
-            if(['MESC number','Size 1 (DN)'].includes(name))continue;
+            if(['MESC number','Size 1 (DN)'].includes(name)||
+                ($('caps-class-enabled').checked&&['Class number','Rev.','Ca (mm)','Ca (in)','Rating'].includes(name)))continue;
             const label=document.createElement('label'), select=document.createElement('select');
             label.append(name+' ',select); label.style.display='block';
             select.dataset.capsColumn=name;option(select,'Unmapped','');
             for(const k of database.fields)option(select,k,k);
+            if(database.fields.has(previous[name]))select.value=previous[name];
             bindingArea.append(label);
         }
     }
@@ -60,7 +63,7 @@ const CapsMappingUI = (() => {
     for(const id of ['caps-map-html','caps-map-audit']) $(id).addEventListener('change',()=>{
         ++sourceVersion;liveRun=null;sourceControls(null);message.textContent='Load the matching HTML and audit files.';
     });
-    $('caps-map-profile').onchange=refreshBindings;
+    $('caps-map-profile').onchange=()=>{updateLayout();refreshBindings();};
     $('caps-map-db').onchange=async e=>{
         const f=e.target.files[0],token=++dbVersion;
         database=null;saved.clear();showSaved();refreshBindings();clearResult();
@@ -73,7 +76,60 @@ const CapsMappingUI = (() => {
             message.textContent='Loaded '+next.authority+' · version '+next.version+'. Bind each field explicitly.';
         } catch(error){if(token===dbVersion)fail(error);}
     };
-    form.addEventListener('input',changed);
+    form.addEventListener('input',e=>{
+        if(e.target.closest('#caps-class-fields')||e.target.id==='caps-class-enabled'){
+            ++profileLoad;saved.clear();showSaved();
+        }
+        changed();
+    });
+    const classFields=$('caps-class-fields');
+    const named=n=>form.elements.namedItem(n);
+    function updateLayout(){
+        const mode=named('sourceMode').value;
+        for(const label of form.querySelectorAll('[data-mode]')){
+            const active=label.dataset.mode.split(' ').includes(mode);
+            label.hidden=!active;label.querySelector('input').disabled=!active;
+            label.style.display=active?'inline-block':'none';
+        }
+        classFields.disabled=!$('caps-class-enabled').checked;
+        classFields.hidden=classFields.disabled;
+        $('caps-class-format').hidden=value('profile')!=='caps-30';
+    }
+    const value=n=>named(n).value;
+    function activeProfile(){
+        if(!$('caps-class-enabled').checked)return null;
+        const places=value('classCaPlaces');
+        return CapsClassProfile.check({schema:'caps-class/v1',layout:value('profile'),classId:value('classId'),
+            revision:value('classRevision'),authority:value('classAuthority'),version:value('classVersion'),
+            caMm:value('classCa')||null,rating:value('ratingValue')||null,caInPlaces:places===''?null:Number(places)});
+    }
+    named('sourceMode').onchange=updateLayout;
+    $('caps-class-enabled').onchange=()=>{updateLayout();refreshBindings();};
+    $('caps-class-download').onclick=()=>{
+        try{
+            const profile=activeProfile();if(!profile)throw Error('Enable class profile first.');
+            const a=document.createElement('a');
+            const url=URL.createObjectURL(new Blob([JSON.stringify(profile,null,2)],{type:'application/json'}));
+            a.href=url;a.download='caps-class-profile.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+        }catch(error){fail(error);}
+    };
+    let profileLoad=0;
+    $('caps-class-import').onchange=async e=>{
+        const f=e.target.files[0],token=++profileLoad;if(!f)return;
+        try{
+            if(f.size>1048576)throw Error('Class profile exceeds the size limit.');
+            const p=CapsClassProfile.check(JSON.parse(await f.text()));
+            if(token!==profileLoad)return;
+            for(const [k,v] of Object.entries({profile:p.layout,classId:p.classId,classRevision:p.revision,classAuthority:p.authority,classVersion:p.version,
+                classCa:p.caMm,classCaPlaces:p.caInPlaces,ratingValue:p.rating})){
+                named(k).value=v??'';
+            }
+            $('caps-class-enabled').checked=true;
+            saved.clear();showSaved();updateLayout();refreshBindings();changed();
+        }catch(error){if(token===profileLoad)fail(error);}
+    };
+    updateLayout();
+
     document.getElementById('fileInput').addEventListener('change',()=>{
         if(liveRun) {++sourceVersion;liveRun=null;sourceControls(null);}
     });
@@ -83,20 +139,26 @@ const CapsMappingUI = (() => {
             if(!source||(liveRun&&WordPreservationUI.get()!==liveRun))
                 throw Error('Load or refresh the structured source.');
             const inputs=new FormData(form);
-            const numeric=['headerRow','firstRow','lastRow','prefixColumn','firstSizeColumn','lastSizeColumn','suffixWidth'];
-            const plan={profile:inputs.get('profile'),tableId:table.value,marker:inputs.get('marker'),dbBindings:{}};
-            for(const k of numeric)plan[k]=Number(inputs.get(k));
+            const numeric=['headerRow','firstRow','lastRow','prefixColumn','firstSizeColumn','lastSizeColumn','suffixWidth','familyColumn','componentColumn','boltCountColumn','boltLengthColumn','boltDiameterColumn','mescColumn','runColumn','branchColumn','minColumn','maxColumn','pipeColumn','variantColumn'];
+            const plan={profile:inputs.get('profile'),tableId:table.value,marker:inputs.get('marker'),mode:inputs.get('sourceMode'),
+                family:inputs.get('family')||null,classProfile:activeProfile(),dbBindings:{}};
+            for(const k of numeric)if(inputs.get(k))plan[k]=Number(inputs.get(k));
+            if(plan.mode==='range'){
+                const raw=inputs.get('runSizes').split(',').map(x=>x.trim());
+                if(raw.some(x=>!/^\d+$/.test(x)))throw Error('Run size series needs comma-separated whole DN values.');
+                plan.runSizes=raw.map(Number);
+            }
             for(const node of bindingArea.querySelectorAll('select')) {
                 if(node.value)plan.dbBindings[node.dataset.capsColumn]=node.value;
             }
             result=CapsExplicit.map(source,plan,database);
             const incomplete=result.records.filter(r=>r.disposition!=='mapped-preview').length;
             message.textContent=result.records.length+' candidates · '+incomplete+' incomplete or conflicting · '+result.issues.length+
-                ' input issues · '+result.exclusions.length+' explicit exclusions · '+result.unclassifiedTables.length+' tables not mapped.';
+                ' input issues · '+result.exclusions.length+' explicit exclusions · '+result.unclassifiedTables.length+' tables not mapped.'+(result.warnings?.length?' '+result.warnings.join(' '):'');
             const list=document.createElement('ol');
             for(const x of result.records.slice(0,40)) {
                 const item=document.createElement('li'), heading=document.createElement('strong');
-                heading.textContent=x.mesc+' · DN '+x.dn+' · '+x.disposition;
+                heading.textContent=x.mesc+' · '+(x.kind==='bolt'?'pipe DN '+x.pipeDn+' · '+x.variant:'DN '+x.dn+(x.branchDn?' × '+x.branchDn:''))+' · '+x.disposition;
                 const d=document.createElement('details'),s=document.createElement('summary'),p=document.createElement('pre');
                 s.textContent='Source and field evidence';p.textContent=JSON.stringify({source:x.source,fields:x.fields},null,2);
                 p.style.overflow='auto';d.append(s,p);item.append(heading,d);list.append(item);
@@ -129,7 +191,7 @@ const CapsMappingUI = (() => {
                 throw Error('Saved matrices use a different layout. Use that layout or clear the saved selection.');
             result=CapsExplicit.combine([...saved.values()]);
             message.textContent=result.records.length+' combined candidates · '+result.issues.length+
-                ' input issues · '+result.exclusions.length+' explicit exclusions · '+result.unclassifiedTables.length+' tables not mapped. Field evidence is in the download.';
+                ' input issues · '+result.exclusions.length+' explicit exclusions · '+result.unclassifiedTables.length+' tables not mapped. Field evidence is in the download.'+(result.warnings?.length?' '+result.warnings.join(' '):'');
             $('caps-map-evidence').disabled=false;
         }catch(error){fail(error);}
     };

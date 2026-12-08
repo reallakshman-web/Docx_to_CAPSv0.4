@@ -37,7 +37,7 @@ const CapsTypedExport = (() => {
             if(r.disposition==='duplicate-source-key')problems.push({reason:'Duplicate source key.'});
             const cells=spec.fields.map(f=>{
                 const x=r.fields.find(e=>e.column===f.column);
-                if(x?.status==='explicit-db-null'&&f.allowBlank)return null;
+                if(['explicit-db-null','explicit-source-null'].includes(x?.status)&&f.allowBlank)return null;
                 if(x?.status!=='mapped'||(x.value===''&&!f.allowBlank)||!validScalar(x.value,f.type)||
                     (f.unit!==undefined&&(x.unit??x.evidence?.unit)!==f.unit)){
                     problems.push({column:f.column,reason:'Unresolved value, disallowed blank, type mismatch, or unverified unit.',evidence:x});
@@ -46,9 +46,9 @@ const CapsTypedExport = (() => {
                 return x.value;
             });
             if(problems.length)rejected.push({mesc:r.mesc,dn:r.dn,source:r.source,problems});
-            else accepted.push({mesc:r.mesc,dn:r.dn,cells,fieldEvidence:r.fields});
+            else accepted.push({mesc:r.mesc,dn:r.dn,branchDn:r.branchDn,pipeDn:r.pipeDn,variant:r.variant,family:r.family,cells,fieldEvidence:r.fields});
         }
-        return {schema:'caps-export-evidence/v1',wordSha:preview.wordSha,htmlSha:preview.htmlSha,db:preview.db,
+        return {schema:'caps-export-evidence/v1',wordSha:preview.wordSha,htmlSha:preview.htmlSha,db:preview.db,classProfile:preview.classProfile??null,
             policy:{name:spec.name,authority:spec.authority,version:spec.version,digest:await XYInventory.hash(raw),fields:spec.fields},
             columns:preview.columns,accepted,rejected,issues:preview.issues,explicitExclusions:preview.exclusions,
             unclassifiedTables:preview.unclassifiedTables,

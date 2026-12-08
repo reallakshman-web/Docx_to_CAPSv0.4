@@ -187,15 +187,47 @@
   <form id="caps-map-form">
     <fieldset><legend>Matrix rule</legend>
       <label>CAPS layout <select required name="profile" id="caps-map-profile"><option value="">Choose layout</option><option value="caps-30">30 columns</option><option value="caps-28">28 columns (no Ca in or Rating)</option></select></label>
+      <label>Source layout <select name="sourceMode"><option value="matrix">Single-DN suffix matrix</option><option value="pair">Run and branch DN</option><option value="range">Branch and run range</option><option value="bolt">Bolt set</option></select></label>
+      <label>Family for this table <input name="family" size="8"></label>
+      <label>Or family column <input name="familyColumn" type="number" min="1" step="1" style="width:5em"></label>
+      <label>Component identifier column (optional) <input name="componentColumn" type="number" min="1" step="1" style="width:5em"></label>
       <label>Physical table <select required id="caps-map-table"><option value="">Load source first</option></select></label>
-      <label style="display:inline-block">DN header row <input name="headerRow" type="number" min="1" step="1" required style="width:5em"></label>
+      <label data-mode="matrix" style="display:inline-block">DN header row <input name="headerRow" type="number" min="1" step="1" required style="width:5em"></label>
       <label style="display:inline-block">First data row <input name="firstRow" type="number" min="1" step="1" required style="width:5em"></label>
       <label style="display:inline-block">Last data row <input name="lastRow" type="number" min="1" step="1" required style="width:5em"></label>
-      <label style="display:inline-block">MESC prefix column <input name="prefixColumn" type="number" min="1" step="1" required style="width:5em"></label>
-      <label style="display:inline-block">First size column <input name="firstSizeColumn" type="number" min="1" step="1" required style="width:5em"></label>
-      <label style="display:inline-block">Last size column <input name="lastSizeColumn" type="number" min="1" step="1" required style="width:5em"></label>
-      <label style="display:inline-block">Suffix digit count <input name="suffixWidth" type="number" min="1" step="1" required style="width:5em"></label>
+      <label data-mode="matrix" style="display:inline-block">MESC prefix column <input name="prefixColumn" type="number" min="1" step="1" required style="width:5em"></label>
+      <label data-mode="matrix" style="display:inline-block">First size column <input name="firstSizeColumn" type="number" min="1" step="1" required style="width:5em"></label>
+      <label data-mode="matrix" style="display:inline-block">Last size column <input name="lastSizeColumn" type="number" min="1" step="1" required style="width:5em"></label>
+      <label data-mode="matrix" style="display:inline-block">Suffix digit count <input name="suffixWidth" type="number" min="1" step="1" required style="width:5em"></label>
+      <label data-mode="pair range bolt" hidden>Full MESC column <input name="mescColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="pair" hidden>Run DN column <input name="runColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="pair range" hidden>Branch DN column <input name="branchColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="range" hidden>Minimum run DN column <input name="minColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="range" hidden>Maximum run DN column <input name="maxColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="bolt" hidden>Pipe DN column <input name="pipeColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="bolt" hidden>Bolt variant column <input name="variantColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="range" hidden>Run DN series (comma-separated) <input name="runSizes" required disabled></label>
+      <label data-mode="bolt" hidden>Bolt count column (optional) <input name="boltCountColumn" type="number" min="1" step="1" disabled style="width:5em"></label>
+      <label data-mode="bolt" hidden>Metric bolt length column (optional) <input name="boltLengthColumn" type="number" min="1" step="1" disabled style="width:5em"></label>
+      <label data-mode="bolt" hidden>Inch bolt diameter column (optional) <input name="boltDiameterColumn" type="number" min="1" step="1" disabled style="width:5em"></label>
       <label>Exact not-applicable marker <input name="marker" type="text" required size="5"></label>
+    </fieldset>
+    <fieldset><legend>Piping class profile (optional)</legend>
+      <label><input type="checkbox" id="caps-class-enabled"> Apply explicit class values</label>
+      <label>Load saved class profile <input type="file" id="caps-class-import" accept=".json"></label>
+      <fieldset id="caps-class-fields" disabled hidden><legend>Class inputs</legend>
+        <label>Class <input name="classId"></label>
+        <label>Revision <input name="classRevision"></label>
+        <label>Authority <input name="classAuthority"></label>
+        <label>Profile version <input name="classVersion"></label>
+        <label>Corrosion allowance (mm) <input name="classCa" inputmode="decimal" size="8"></label>
+        <label>Rating <input name="ratingValue" size="12"></label>
+        <details id="caps-class-format"><summary>CAPS-30 inch output formatting</summary>
+          <label>Converted Ca (in) decimal places (half-up) <input name="classCaPlaces" type="number" min="0" max="6" step="1" style="width:5em"></label>
+          <small>Leave blank for exact conversions only. No rounding is assumed.</small>
+        </details>
+        <button type="button" id="caps-class-download">Download class profile</button>
+      </fieldset>
     </fieldset>
     <p><label>Versioned DB snapshot (optional) <input type="file" id="caps-map-db" accept=".json"></label></p>
     <div id="caps-map-bindings"></div>
@@ -210,6 +242,7 @@
   <div id="caps-map-preview"></div>
 </details>
 </template>
+<script src="js/caps_class_profile.js"></script>
 <script src="js/caps_explicit.js"></script>
 <script src="js/caps_explicit_ui.js"></script>
 <template id="caps-typed-export-template">

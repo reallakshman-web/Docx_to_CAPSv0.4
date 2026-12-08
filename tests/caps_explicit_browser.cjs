@@ -178,6 +178,112 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
    if(process.env.WORD_PRESERVATION_OUTPUT)fs.writeFileSync(path.join(process.env.WORD_PRESERVATION_OUTPUT,'native-five-matrices.json'),
       JSON.stringify(expanded.map(x=>({table:x.plan.tableId,records:x.records.map(r=>({mesc:r.mesc,dn:r.dn})),issues:x.issues.length,excluded:x.exclusions.length}))));
   }
+
+  // Actual entry point: Word conversion -> CAPS form -> downloadable evidence.
+  await p.locator('#caps-map-db').setInputFiles([]);
+  const contextual=await p.evaluate(async()=>{
+   const zip=new JSZip(), cell=t=>'<w:tc><w:p><w:r><w:t>'+t+'</w:t></w:r></w:p></w:tc>';
+   const row=x=>'<w:tr>'+x.map(cell).join('')+'</w:tr>', table=(rows)=>'<w:tbl>'+rows.map(row).join('')+'</w:tbl>';
+   zip.file('word/document.xml','<w:document xmlns:w="'+XYInventory.W+'"><w:body>'+
+     table([['0123456031','25','15','RED'],['0123456031','25','20','RED']])+
+     table([['1234567891','15','25','50','BRANCH'],['-','20','25','50','BRANCH']])+
+     table([['1234567892','25','COATED','4','60','1/2'],['1234567892','25','STANDARD','4','60','1/2']])+
+     '</w:body></w:document>');
+   return zip.generateAsync({type:'base64'});
+  });
+  await p.locator('#fileInput').setInputFiles({name:'context.docx',mimeType:'application/octet-stream',buffer:Buffer.from(contextual,'base64')});
+  await p.locator('#xy-tab-diffhtml').click();
+  await p.locator('#word-preserve-run').click();
+  await p.waitForFunction(()=>!document.getElementById('word-preserve-html').disabled);
+  await p.locator('#xy-tab-caps').click();await p.locator('#caps-map-use-current').click();
+  await p.waitForFunction(()=>document.getElementById('caps-map-table').options.length===4);
+  const fill=(k,v)=>p.locator('#caps-map-form [name="'+k+'"]').fill(String(v));
+  const profileData={schema:'caps-class/v1',layout:'caps-30',classId:'TEST',revision:'M',
+    authority:'Fixture designer',version:'1',caMm:'0',rating:'150',caInPlaces:null};
+  async function profileImport(profile){
+   await p.locator('#caps-class-import').setInputFiles({name:'caps-profile.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(profile))});
+   await p.waitForFunction(v=>document.getElementById('caps-map-form').elements.classVersion.value===v,profile.version);
+  }
+  await profileImport(profileData);
+  check('profile upload exposes one allowance and one rating in editable textboxes',
+    await p.locator('[name=classCa]').inputValue()==='0'&&await p.locator('[name=classRevision]').inputValue()==='M'&&
+    await p.locator('[name=ratingValue]').inputValue()==='150'&&await p.locator('[name=ratingValue]').count()===1);
+  const download=p.waitForEvent('download');await p.locator('#caps-class-download').click();
+  check('downloaded class profile preserves explicit zero and literal rating input',
+    assert.deepEqual(JSON.parse(fs.readFileSync(await(await download).path(),'utf8')),profileData)===undefined);
+  async function configureRows(index,mode,inputs){
+   await p.locator('#caps-map-table').selectOption({index});
+   await p.locator('[name=sourceMode]').selectOption(mode);
+   for(const [k,v] of Object.entries({firstRow:1,lastRow:2,mescColumn:1,marker:'-',...inputs}))await fill(k,v);
+  }
+  const field=(r,c)=>r.fields.find(f=>f.column===c);
+  const keyTuple=r=>[r.mesc,r.dn,r.branchDn,r.pipeDn,r.variant];
+  await configureRows(1,'pair',{family:'RF',runColumn:2,branchColumn:3,componentColumn:4});
+  v=await preview();
+  check('same MESC and same run DN retain distinct branch records',
+    assert.deepEqual(v.records.map(keyTuple),[['0123456031',25,15,null,null],['0123456031',25,20,null,null]])===undefined&&
+    v.records.every(r=>r.disposition!=='duplicate-source-key'&&field(r,'Size 2 (DN)').sources[0].raw===String(r.branchDn)));
+  check('class zero is mapped, and rating does not originate from a material or pressure field',
+    v.records.every(r=>field(r,'Ca (mm)').value===0&&field(r,'Ca (in)').value===0&&field(r,'Rating').value===150&&
+    field(r,'Mat. code').status==='unmapped'));
+  await p.locator('#caps-map-add').click();
+  await configureRows(2,'range',{family:'RF',branchColumn:2,minColumn:3,maxColumn:4,componentColumn:5,runSizes:'20, 25, 40, 50, 65'});
+  v=await preview();
+  check('range uses only explicit in-bound sizes; marker remains an exclusion',
+   assert.deepEqual(v.records.map(r=>r.dn),[25,40,50])===undefined&&v.exclusions.length===1&&v.issues.length===0);
+  check('range rows all inherit one piping-class allowance and rating',
+   v.records.every(r=>field(r,'Ca (mm)').value===0&&field(r,'Ca (in)').value===0&&field(r,'Rating').value===150));
+  await p.locator('#caps-map-add').click();
+  await configureRows(3,'bolt',{family:'OT',componentColumn:'',pipeColumn:2,variantColumn:3,boltCountColumn:4,boltLengthColumn:5,boltDiameterColumn:6});
+  v=await preview();
+  check('bolt variant, sizes and source values stay separate',v.records.length===2&&v.records.every(r=>
+    r.dn===null&&r.disposition!=='duplicate-source-key'&&field(r,'Size 1 (DN)').status==='explicit-source-null'&&
+    field(r,'Pipe dia (DN)').value===25&&field(r,'Number of bolts').value===4&&field(r,'Bolt length (mm)').value===60&&field(r,'Bolt dia (in)').value==='1/2'));
+  await p.locator('#caps-map-add').click();await p.locator('#caps-map-combine').click();
+  check('combining different layouts retains all contextual occurrences',await p.evaluate(()=>CapsMappingUI.get()?.records.length===7));
+  await fill('classCa','');
+  check('changing class settings clears saved previews and invalidates exports',await p.locator('#caps-map-combine').isDisabled()&&await p.locator('#caps-map-evidence').isDisabled());
+  const cat=async(rows,revision='M')=>{
+   await p.locator('#caps-map-db').setInputFiles({name:'catalog.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({
+    schema:'caps-db/v2',classId:'TEST',revision,authority:'Fixture catalog',version:'1',rows
+   }))});
+   await p.waitForFunction(()=>document.querySelector('[data-caps-column="Mat. code"]'));
+   await p.locator('[data-caps-column="Mat. code"]').selectOption('Material');
+  };
+  const bolt=(variant,Material)=>({kind:'bolt',family:'OT',mesc:'1234567892',pipeDn:25,variant,values:{Material}});
+  await profileImport({...profileData,version:'2',caMm:'3',caInPlaces:2,rating:null});
+  await cat([bolt('COATED','A'),bolt('STANDARD','B')]);
+  v=await preview();
+  check('exact catalog lookup distinguishes coating variants and does not assume a rating',
+   assert.deepEqual(v.records.map(r=>field(r,'Mat. code').value),['A','B'])===undefined&&
+   v.records.every(r=>field(r,'Rating').status==='profile-value-unresolved'&&
+     field(r,'Ca (mm)').value===3&&field(r,'Ca (in)').value===0.12));
+  await cat([bolt('COATED','A'),bolt('COATED','C')]);
+  v=await preview();
+  check('duplicate contextual catalog and missing variant never auto-select',
+   assert.deepEqual(v.records.map(r=>field(r,'Mat. code').status),['ambiguous-db-key','no-db-match'])===undefined);
+  await cat([bolt('STANDARD','B')],'K');
+  v=await preview();
+  check('a catalog for a different revision cannot contribute values; source evidence stays usable',
+    v.warnings.length===1&&v.records.every(r=>field(r,'Mat. code').status==='catalog-class-revision-mismatch'&&
+      field(r,'Pipe dia (DN)').value===25));
+  check('blank allowance and nonexact unrounded inches stay unresolved; 28 columns omit inches and rating',await p.evaluate(profile=>{
+    const blank={...profile,caMm:null}, unrounded={...profile,caMm:'3',caInPlaces:null};
+    return CapsClassProfile.resolve(blank,{},'Ca (mm)').status==='profile-value-unresolved'&&
+      CapsClassProfile.resolve(unrounded,{},'Ca (in)').status==='profile-precision-required'&&
+      !CapsExplicit.profiles['caps-28'].some(c=>c==='Ca (in)'||c==='Rating');
+  },profileData));
+  const onlyChanged=await p.evaluate(async plan=>{
+    const {converted,report}=WordPreservationUI.get();
+    const source=await CapsExplicit.readSource(converted.html,report);
+    const base={profile:'caps-30',firstRow:1,lastRow:2,marker:'-',mescColumn:1,kind:'pair',mode:'pair',
+       tableId:source.tables[0].id,runColumn:2,branchColumn:3,componentColumn:4,family:'RF'};
+    const a=CapsExplicit.map(source,{...base,classProfile:plan});
+    const b=CapsExplicit.map(source,{...base,classProfile:{...plan,caMm:'2.54'}});
+    return a.records.every((r,i)=>JSON.stringify(r.fields.filter((f,j)=>f.value!==b.records[i].fields[j].value).map(f=>f.column))===
+        JSON.stringify(['Ca (mm)','Ca (in)']));
+  },profileData);
+  check('editing only allowance changes exactly the two allowance columns for each row',onlyChanged);
   check('no uncaught browser errors',!errors.length);
   console.log(JSON.stringify({checks,total:checks.length}));
  }finally{await browser.close();}
