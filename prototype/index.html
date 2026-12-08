@@ -205,14 +205,16 @@
       <label data-mode="range" hidden>Minimum run DN column <input name="minColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
       <label data-mode="range" hidden>Maximum run DN column <input name="maxColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
       <label data-mode="bolt" hidden>Pipe DN column <input name="pipeColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
-      <label data-mode="bolt" hidden>Bolt variant column <input name="variantColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="pair range" hidden>Component header row in the MESC column (optional) <input name="componentHeaderRow" type="number" min="1" step="1" disabled style="width:5em"></label>
+      <label data-mode="bolt" hidden>Bolt variant is in <select name="variantSource" disabled><option value="column">Each data row</option><option value="heading">A heading cell</option></select></label>
+      <label data-mode="bolt" data-variant-source="column" hidden>Bolt variant column <input name="variantColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
       <label data-mode="range" hidden>Run DN series (comma-separated) <input name="runSizes" required disabled></label>
       <label data-mode="bolt" hidden>Bolt count column (optional) <input name="boltCountColumn" type="number" min="1" step="1" disabled style="width:5em"></label>
       <label data-mode="bolt" hidden>Metric bolt length column (optional) <input name="boltLengthColumn" type="number" min="1" step="1" disabled style="width:5em"></label>
       <label data-mode="bolt" hidden>Inch bolt diameter column (optional) <input name="boltDiameterColumn" type="number" min="1" step="1" disabled style="width:5em"></label>
-      <label data-mode="thermowell assembly" hidden>Title table <select name="contextTableId" required disabled></select></label>
-      <label data-mode="thermowell assembly" hidden>Title row <input name="contextRow" type="number" min="1" step="1" required disabled style="width:5em"></label>
-      <label data-mode="thermowell assembly" hidden>Title cell <input name="contextColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="thermowell assembly bolt" data-variant-source="heading" hidden>Title table <select name="contextTableId" required disabled></select></label>
+      <label data-mode="thermowell assembly bolt" data-variant-source="heading" hidden>Title row <input name="contextRow" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="thermowell assembly bolt" data-variant-source="heading" hidden>Title cell <input name="contextColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
       <label data-mode="thermowell" hidden>Length/MESC header table <select name="stemHeaderTableId" required disabled></select></label>
       <label data-mode="thermowell" hidden>Length/MESC header row <input name="stemHeaderRow" type="number" min="1" step="1" required disabled style="width:5em"></label>
       <label data-mode="thermowell" hidden>Stem length (mm) column <input name="stemLengthColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>

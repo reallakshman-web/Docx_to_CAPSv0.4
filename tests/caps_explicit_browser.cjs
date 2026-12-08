@@ -188,6 +188,9 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
      table([['0123456031','25','15','RED'],['0123456031','25','20','RED']])+
      table([['1234567891','15','25','50','BRANCH'],['-','20','25','50','BRANCH']])+
      table([['1234567892','25','COATED','4','60','1/2'],['1234567892','25','STANDARD','4','60','1/2']])+
+     table([['Separate bolt variant','']])+
+     table([['1234567893','25','8','75','5/8']])+
+     table([['Run','Branch','RED A','RED B','RED C'],['25','15','0123456041','0123456041','-'],['25','20','-','-','-']])+
      '</w:body></w:document>');
    return zip.generateAsync({type:'base64'});
   });
@@ -196,7 +199,7 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
   await p.locator('#word-preserve-run').click();
   await p.waitForFunction(()=>!document.getElementById('word-preserve-html').disabled);
   await p.locator('#xy-tab-caps').click();await p.locator('#caps-map-use-current').click();
-  await p.waitForFunction(()=>document.getElementById('caps-map-table').options.length===4);
+  await p.waitForFunction(()=>document.getElementById('caps-map-table').options.length===7);
   const fill=(k,v)=>p.locator('#caps-map-form [name="'+k+'"]').fill(String(v));
   const profileData={schema:'caps-class/v1',layout:'caps-30',classId:'TEST',revision:'M',
     authority:'Fixture designer',version:'1',caMm:'0',rating:'150',caInPlaces:null};
@@ -284,6 +287,49 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
         JSON.stringify(['Ca (mm)','Ca (in)']));
   },profileData);
   check('editing only allowance changes exactly the two allowance columns for each row',onlyChanged);
+
+  await p.locator('#caps-map-db').setInputFiles([]);
+  await p.locator('[name=variantSource]').selectOption('heading');
+  await configureRows(5,'bolt',{family:'OT',componentColumn:'',lastRow:1,pipeColumn:2,boltCountColumn:3,boltLengthColumn:4,boltDiameterColumn:5,contextRow:1,contextColumn:1});
+  await p.locator('[name=contextTableId]').selectOption({index:4});
+  v=await preview();
+  check('bolt heading mode disables the data variant column and keeps exact heading provenance',
+    await p.locator('[name=variantColumn]').isDisabled()&&v.records.length===1&&
+    v.records[0].variant==='Separate bolt variant'&&
+    v.records[0].source.some(x=>x.raw==='Separate bolt variant'&&x.part==='word/document.xml')&&
+    field(v.records[0],'Number of bolts').value===8&&field(v.records[0],'Bolt length (mm)').value===75);
+  await p.locator('[name=contextTableId]').selectOption({index:6});
+  await p.getByRole('button',{name:'Preview explicit mapping'}).click();
+  check('a heading after the data is refused',/earlier title/.test(await p.locator('#caps-map-status').textContent())&&
+    await p.locator('#caps-map-evidence').isDisabled());
+  await p.locator('[name=variantSource]').selectOption('column');
+  check('switching back restores row-variant input and disables heading input',
+    await p.locator('[name=variantColumn]').isEnabled()&&await p.locator('[name=contextTableId]').isDisabled());
+  await configureRows(6,'pair',{family:'RF',firstRow:2,lastRow:3,mescColumn:3,runColumn:1,branchColumn:2,componentHeaderRow:1,componentColumn:''});
+  v=await preview();
+  check('selected MESC column header is explicit component evidence',
+    v.records[0].component==='RED A'&&v.records[0].source.some(x=>x.raw==='RED A'));
+  await p.locator('#caps-map-add').click();
+  await fill('mescColumn',4);
+  await preview();await p.locator('#caps-map-add').click();
+  await fill('firstRow',3);
+  await preview();await p.locator('#caps-map-add').click();
+  check('selection overlap is refused even if the shared cell only has a not-applicable marker',
+    /overlap/.test(await p.locator('#caps-map-status').textContent())&&/^2 /.test(await p.locator('#caps-map-saved').textContent()));
+  await p.locator('#caps-map-combine').click();
+  v=await p.evaluate(()=>CapsMappingUI.get());
+  check('UI combines two distinct columns from one physical table without collapsing matching MESCs with distinct component headers',
+    v.selections.length===2&&v.records.length===2&&v.exclusions.length===2&&
+    v.records.every(r=>r.disposition!=='duplicate-source-key')&&
+    assert.deepEqual(v.records.map(r=>r.component),['RED A','RED B'])===undefined);
+  check('core rejects partial overlap and allows non-overlapping row slices sharing a column',await p.evaluate(async()=>{
+    const {converted,report}=WordPreservationUI.get(), src=await CapsExplicit.readSource(converted.html,report);
+    const base={tableId:src.tables[5].id,profile:'caps-30',mode:'pair',firstRow:2,lastRow:3,runColumn:1,branchColumn:2,mescColumn:3,componentHeaderRow:1,marker:'-'};
+    const make=x=>CapsExplicit.map(src,{...base,...x});
+    let blocked=false;
+    try{CapsExplicit.combine([make(),make({firstRow:3})]);}catch(e){blocked=/overlap/.test(e.message);}
+    return blocked&&CapsExplicit.combine([make({lastRow:2}),make({firstRow:3})]).records.length===1;
+  }));
 
   // Structured Word can store title, headings and data as independent physical tables.
   await p.locator('#caps-map-db').setInputFiles([]);

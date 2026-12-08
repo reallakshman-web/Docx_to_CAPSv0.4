@@ -104,8 +104,13 @@ const CapsExplicit = (() => {
         const right=mode==='matrix'?position(plan.lastSizeColumn,'Last DN column'):left;
         if(mode==='matrix'&&(first<=h||right<left||prefixCol>=left||width>=10||right>sectionCells(chosen.rows[h-1]).length))
             throw Error('Row/column ranges or suffix length do not fit the selected matrix.');
+        const boltTitle=mode==='bolt'&&(plan.variantSource??'column')==='heading';
+        if(mode==='bolt'&&!['column','heading'].includes(plan.variantSource??'column'))
+            throw Error('Choose where the bolt variant is written.');
+        if(mode==='bolt'&&(boltTitle?plan.variantColumn!=null:plan.contextTableId!=null))
+            throw Error('Choose only one source for the bolt variant.');
         const controls=mode==='pair'?['runColumn','branchColumn']:mode==='range'?['branchColumn','minColumn','maxColumn']:
-            mode==='bolt'?['pipeColumn','variantColumn']:mode==='thermowell'?['stemLengthColumn']:mode==='assembly'?['useQuantityColumn']:[], distinct=[left];
+            mode==='bolt'?(boltTitle?['pipeColumn']:['pipeColumn','variantColumn']):mode==='thermowell'?['stemLengthColumn']:mode==='assembly'?['useQuantityColumn']:[], distinct=[left];
         if(mode==='matrix')distinct.push(prefixCol);
         for(const n of controls)distinct.push(position(plan[n],n));
         if(mode==='assembly'&&!plan.componentColumn)throw Error('Select the assembly component description column.');
@@ -136,8 +141,17 @@ const CapsExplicit = (() => {
             return {id:fact.id,part:fact.part,path:fact.path,raw:cellText(cell)};
         };
         const read=(cells,n)=>cellFacts(cells[n-1]);
+        let componentHeading=null;
+        if(plan.componentHeaderRow!=null){
+            const row=position(plan.componentHeaderRow,'Component header row');
+            if(!['pair','range'].includes(mode)||plan.componentColumn||row>=first)
+                throw Error('Select a component header above the data, instead of a component column.');
+            componentHeading=cellFacts(sectionCells(chosen.rows[row-1])[left-1],true);
+            if(!componentHeading?.raw.trim())
+                throw Error('The selected MESC column needs a preserved component heading.');
+        }
         let context, thermowellDN=null;
-        if(mode==='thermowell'||mode==='assembly'){
+        if(mode==='thermowell'||mode==='assembly'||boltTitle){
             const t=source.tables.find(x=>x.id===plan.contextTableId);
             const contextRow=position(plan.contextRow,'Title row'), contextColumn=position(plan.contextColumn,'Title cell');
             if(!t||t.part!==chosen.part||t.table.parentElement.closest('[data-source-id]')!==chosen.table.parentElement.closest('[data-source-id]')||
@@ -175,7 +189,7 @@ const CapsExplicit = (() => {
                 const kind=['matrix','thermowell','assembly'].includes(mode)?'single':mode==='bolt'?'bolt':'pair';
                 const token=read(cells,col), prefix=mode==='matrix'?read(cells,prefixCol):null;
                 const familyCell=plan.familyColumn?read(cells,plan.familyColumn):null;
-                const component=plan.componentColumn?read(cells,plan.componentColumn):null;
+                const component=plan.componentColumn?read(cells,plan.componentColumn):componentHeading;
                 const boltCount=mode==='bolt'&&plan.boltCountColumn?read(cells,plan.boltCountColumn):null;
                 const boltLength=mode==='bolt'&&plan.boltLengthColumn?read(cells,plan.boltLengthColumn):null;
                 const boltDiameter=mode==='bolt'&&plan.boltDiameterColumn?read(cells,plan.boltDiameterColumn):null;
@@ -183,10 +197,10 @@ const CapsExplicit = (() => {
                 const run=mode==='matrix'?read(header,col):mode==='pair'?read(cells,plan.runColumn):null;
                 const branch=kind==='pair'?read(cells,plan.branchColumn):null;
                 const min=mode==='range'?read(cells,plan.minColumn):null,max=mode==='range'?read(cells,plan.maxColumn):null;
-                const pipe=mode==='bolt'?read(cells,plan.pipeColumn):null,variant=mode==='bolt'?read(cells,plan.variantColumn):null;
+                const pipe=mode==='bolt'?read(cells,plan.pipeColumn):null,variant=mode==='bolt'?(boltTitle?context:read(cells,plan.variantColumn)):null;
                 const stemLength=mode==='thermowell'?read(cells,plan.stemLengthColumn):null;
                 const quantity=mode==='assembly'?read(cells,plan.useQuantityColumn):null;
-                const source=[prefix,token,run,branch,min,max,pipe,variant,familyCell,component,boltCount,boltLength,boltDiameter,stemLength,quantity,context,...typedHeaders].filter(Boolean);
+                const source=[prefix,token,run,branch,min,max,pipe,variant,familyCell,component,boltCount,boltLength,boltDiameter,stemLength,quantity,boltTitle?null:context,...typedHeaders].filter(Boolean);
                 const witness={row,column:col,source};
                 if(token?.raw===plan.marker){exclusions.push({...witness,reason:'Explicit not-applicable marker',status:'excluded'});continue;}
                 const mesc=mode==='matrix'?prefix&&token&&token.raw.length===width?prefix.raw+token.raw:null:token?.raw;
@@ -268,7 +282,8 @@ const CapsExplicit = (() => {
             const {witnesses,...preview}=candidate;
             return {...preview,fields,disposition:duplicate?'duplicate-source-key':complete?'mapped-preview':'incomplete'};
         });
-        return {schema:'caps-explicit-preview/v1',profile:plan.profile,classProfile,wordSha:source.revision,htmlSha:source.htmlSha256,
+        const selection={tableId:chosen.id,firstRow:first,lastRow:last,firstColumn:left,lastColumn:right};
+        return {schema:'caps-explicit-preview/v1',profile:plan.profile,classProfile,selection,wordSha:source.revision,htmlSha:source.htmlSha256,
             plan,columns,records:reconcile(records),issues,exclusions,assemblyUses:uses,
             warnings:catalogMismatch?['Catalog class or revision differs from this profile; catalog fields remain unresolved.']:[],
             unclassifiedTables:source.tables.filter(t=>t.id!==chosen.id&&t.id!==plan.contextTableId&&t.id!==plan.stemHeaderTableId).map(({id,part,path})=>({id,part,path})),
@@ -298,25 +313,36 @@ const CapsExplicit = (() => {
         }
         return result;
     }
-    function combine(previews) {
-        if(!Array.isArray(previews)||previews.length===0)throw Error('Add at least one reviewed matrix.');
-        const base=previews[0], selected=new Set(), labels=new Map();
+    function validateSelections(previews) {
+        if(!Array.isArray(previews)||previews.length===0)throw Error('Add at least one reviewed selection.');
+        const base=previews[0], selected=new Map();
         for(const part of previews) {
             if(part.schema!=='caps-explicit-preview/v1'||part.wordSha!==base.wordSha||part.htmlSha!==base.htmlSha||
                 part.profile!==base.profile||JSON.stringify(part.classProfile)!==JSON.stringify(base.classProfile)||part.db?.digest!==base.db?.digest||!part.plan?.tableId)
                 throw Error('Reviewed matrices must use one current source, CAPS layout, and DB snapshot.');
-            if(selected.has(part.plan.tableId))throw Error('A physical table was selected twice.');
-            selected.add(part.plan.tableId);
-            labels.set(part.plan.tableId,part.plan);
+            const s=part.selection;
+            if(!s||s.tableId!==part.plan.tableId||![s.firstRow,s.lastRow,s.firstColumn,s.lastColumn].every(n=>Number.isSafeInteger(n)&&n>0)||
+                s.lastRow<s.firstRow||s.lastColumn<s.firstColumn)
+                throw Error('Preview the physical selection again before combining.');
+            const prior=selected.get(s.tableId)||[];
+            // Shared DN columns and headings are evidence, not claimed MESC cells.
+            // Reject intersecting claims even when the overlap contains no output rows.
+            if(prior.some(x=>s.firstRow<=x.lastRow&&s.lastRow>=x.firstRow&&s.firstColumn<=x.lastColumn&&s.lastColumn>=x.firstColumn))
+                throw Error('Selections overlap in the same table: choose different MESC columns or non-overlapping rows.');
+            prior.push(s);selected.set(s.tableId,prior);
         }
+    }
+    function combine(previews) {
+        validateSelections(previews);
+        const base=previews[0];
         const records=reconcile(previews.flatMap(part=>part.records.map(r=>({...r,tableId:part.plan.tableId}))));
         const consumed=new Set(previews.flatMap(p=>[p.plan.tableId,p.plan.contextTableId,p.plan.stemHeaderTableId]).filter(Boolean));
-        return {...base,plan:{profile:base.profile,matrices:[...labels.values()]},records,
+        return {...base,selection:undefined,plan:{profile:base.profile,matrices:previews.map(p=>p.plan)},selections:previews.map(p=>p.selection),records,
             assemblyUses:previews.flatMap(part=>part.assemblyUses||[]),
             issues:previews.flatMap(part=>part.issues.map(x=>({...x,tableId:part.plan.tableId}))),
             exclusions:previews.flatMap(part=>part.exclusions.map(x=>({...x,tableId:part.plan.tableId}))),
             unclassifiedTables:base.unclassifiedTables.filter(x=>!consumed.has(x.id))};
     }
 
-    return {profiles,readSource,readDb,map,combine};
+    return {profiles,readSource,readDb,map,combine,validateSelections};
 })();

@@ -11,13 +11,13 @@ const CapsMappingUI = (() => {
     const form=$('caps-map-form'), message=$('caps-map-status'), preview=$('caps-map-preview');
     const table=$('caps-map-table'), bindingArea=$('caps-map-bindings');
     let source=null, database=null, result=null, sourceVersion=0, dbVersion=0, liveRun=null;
-    const saved=new Map();
+    const saved=[];
     const option=(list,label,value)=>list.append(new Option(label,value));
     const fail=e=>{message.textContent=e.message;};
     function clearResult(){result=null;$('caps-map-evidence').disabled=true;preview.replaceChildren();document.dispatchEvent(new Event('caps-mapping-invalidated'));}
     const changed=()=>{clearResult();if(source)message.textContent='Ready to preview the current settings.';};
     function sourceControls(s) {
-        saved.clear();showSaved();source=s;
+        saved.length=0;showSaved();source=s;
         for(const select of [table,form.elements.contextTableId,form.elements.stemHeaderTableId]){
             select.replaceChildren();option(select,'Select a preserved table','');
             if(s)for(const t of s.tables)option(select,t.number+' / '+t.part+' / '+(t.title||'(untitled)'),t.id);
@@ -69,7 +69,7 @@ const CapsMappingUI = (() => {
     $('caps-map-profile').onchange=()=>{updateLayout();refreshBindings();};
     $('caps-map-db').onchange=async e=>{
         const f=e.target.files[0],token=++dbVersion;
-        database=null;saved.clear();showSaved();refreshBindings();clearResult();
+        database=null;saved.length=0;showSaved();refreshBindings();clearResult();
         try {
             if(!f) return;
             if(f.size>32*1024*1024)throw Error('DB snapshot exceeds the import limit.');
@@ -81,7 +81,7 @@ const CapsMappingUI = (() => {
     };
     form.addEventListener('input',e=>{
         if(e.target.closest('#caps-class-fields')||e.target.id==='caps-class-enabled'){
-            ++profileLoad;saved.clear();showSaved();
+            ++profileLoad;saved.length=0;showSaved();
         }
         changed();
     });
@@ -90,7 +90,8 @@ const CapsMappingUI = (() => {
     function updateLayout(){
         const mode=named('sourceMode').value;
         for(const label of form.querySelectorAll('[data-mode]')){
-            const active=label.dataset.mode.split(' ').includes(mode);
+            const active=label.dataset.mode.split(' ').includes(mode)&&
+                (mode!=='bolt'||!label.dataset.variantSource||label.dataset.variantSource===named('variantSource').value);
             label.hidden=!active;label.querySelector('input,select').disabled=!active;
             label.style.display=active?'inline-block':'none';
         }
@@ -107,6 +108,7 @@ const CapsMappingUI = (() => {
             caMm:value('classCa')||null,rating:value('ratingValue')||null,caInPlaces:places===''?null:Number(places)});
     }
     named('sourceMode').onchange=updateLayout;
+    named('variantSource').onchange=updateLayout;
     $('caps-class-enabled').onchange=()=>{updateLayout();refreshBindings();};
     $('caps-class-download').onclick=()=>{
         try{
@@ -128,7 +130,7 @@ const CapsMappingUI = (() => {
                 named(k).value=v??'';
             }
             $('caps-class-enabled').checked=true;
-            saved.clear();showSaved();updateLayout();refreshBindings();changed();
+            saved.length=0;showSaved();updateLayout();refreshBindings();changed();
         }catch(error){if(token===profileLoad)fail(error);}
     };
     updateLayout();
@@ -142,11 +144,11 @@ const CapsMappingUI = (() => {
             if(!source||(liveRun&&WordPreservationUI.get()!==liveRun))
                 throw Error('Load or refresh the structured source.');
             const inputs=new FormData(form);
-            const numeric=['headerRow','firstRow','lastRow','prefixColumn','firstSizeColumn','lastSizeColumn','suffixWidth','familyColumn','componentColumn','boltCountColumn','boltLengthColumn','boltDiameterColumn','contextRow','contextColumn','stemHeaderRow','stemLengthColumn','useQuantityColumn','mescColumn','runColumn','branchColumn','minColumn','maxColumn','pipeColumn','variantColumn'];
+            const numeric=['headerRow','firstRow','lastRow','prefixColumn','firstSizeColumn','lastSizeColumn','suffixWidth','familyColumn','componentColumn','componentHeaderRow','boltCountColumn','boltLengthColumn','boltDiameterColumn','contextRow','contextColumn','stemHeaderRow','stemLengthColumn','useQuantityColumn','mescColumn','runColumn','branchColumn','minColumn','maxColumn','pipeColumn','variantColumn'];
             const plan={profile:inputs.get('profile'),tableId:table.value,marker:inputs.get('marker'),mode:inputs.get('sourceMode'),
                 family:inputs.get('family')||null,classProfile:activeProfile(),dbBindings:{}};
             for(const k of numeric)if(inputs.get(k))plan[k]=Number(inputs.get(k));
-            for(const k of ['contextTableId','stemHeaderTableId'])if(inputs.get(k))plan[k]=inputs.get(k);
+            for(const k of ['contextTableId','stemHeaderTableId','variantSource'])if(inputs.get(k))plan[k]=inputs.get(k);
             if(plan.mode==='range'){
                 const raw=inputs.get('runSizes').split(',').map(x=>x.trim());
                 if(raw.some(x=>!/^\d+$/.test(x)))throw Error('Run size series needs comma-separated whole DN values.');
@@ -190,23 +192,26 @@ const CapsMappingUI = (() => {
         preview.append(d);
     }
     function showSaved() {
-        $('caps-map-saved').textContent=saved.size+' reviewed matrices selected.';
-        $('caps-map-combine').disabled=!saved.size;
-        $('caps-map-clear-saved').disabled=!saved.size;
+        $('caps-map-saved').textContent=saved.length+' reviewed selections saved.';
+        $('caps-map-combine').disabled=!saved.length;
+        $('caps-map-clear-saved').disabled=!saved.length;
     }
     $('caps-map-add').onclick=()=>{
         const x=result;
         if(!x?.plan?.tableId||(liveRun&&WordPreservationUI.get()!==liveRun))return;
-        saved.set(x.plan.tableId,x);showSaved();
+        try {
+            CapsExplicit.validateSelections([...saved,x]);
+            saved.push(x);showSaved();
+        } catch(e){fail(e);}
     };
-    $('caps-map-clear-saved').onclick=()=>{saved.clear();showSaved();clearResult();};
+    $('caps-map-clear-saved').onclick=()=>{saved.length=0;showSaved();clearResult();};
     $('caps-map-combine').onclick=()=>{
         clearResult();
         try {
             if(!source||(liveRun&&WordPreservationUI.get()!==liveRun))throw Error('Load or refresh the structured source.');
-            if([...saved.values()].some(p=>p.profile!==$('caps-map-profile').value))
+            if(saved.some(p=>p.profile!==$('caps-map-profile').value))
                 throw Error('Saved matrices use a different layout. Use that layout or clear the saved selection.');
-            result=CapsExplicit.combine([...saved.values()]);showUses(result);
+            result=CapsExplicit.combine(saved);showUses(result);
             message.textContent=result.records.length+' combined candidates · '+result.issues.length+
                 ' input issues · '+result.exclusions.length+' explicit exclusions · '+result.unclassifiedTables.length+' tables not mapped. Field evidence is in the download.'+(result.warnings?.length?' '+result.warnings.join(' '):'');
             $('caps-map-evidence').disabled=false;
