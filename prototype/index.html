@@ -203,10 +203,28 @@
   </form>
   <p role="status" id="caps-map-status">Load a structured Word run to begin.</p>
   <button type="button" id="caps-map-evidence" disabled>Download mapping evidence JSON</button>
+  <button type="button" id="caps-map-add">Save current matrix to this conversion</button>
+  <button type="button" id="caps-map-combine" disabled>Preview combined matrices</button>
+  <button type="button" id="caps-map-clear-saved" disabled>Clear saved matrices</button>
+  <p id="caps-map-saved" role="status"></p>
   <div id="caps-map-preview"></div>
 </details>
 </template>
 <script src="js/caps_explicit.js"></script>
 <script src="js/caps_explicit_ui.js"></script>
+<template id="caps-typed-export-template">
+  <details>
+    <summary>Export typed CAPS CSV / XLSX</summary>
+    <p>Choose a confirmed field policy. Unresolved rows remain in the audit. For identifier-safe spreadsheet use, open XLSX.</p>
+    <label>Approved export profile <input type="file" accept=".json" id="caps-typed-policy"></label>
+    <button type="button" id="caps-typed-prepare">Check exportable rows</button>
+    <p id="caps-typed-state" role="status">Run explicit mapping first.</p>
+    <button type="button" id="caps-typed-csv" disabled>Download mapped CSV</button>
+    <button type="button" id="caps-typed-xlsx" disabled>Download mapped XLSX</button>
+    <button type="button" id="caps-typed-audit" disabled>Download export audit</button>
+  </details>
+</template>
+<script src="js/caps_typed_export.js"></script>
+<script src="js/caps_typed_export_ui.js"></script>
 </body>
 </html>

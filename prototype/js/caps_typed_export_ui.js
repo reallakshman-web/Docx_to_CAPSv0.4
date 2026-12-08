@@ -1,0 +1,56 @@
+(() => {
+    'use strict';
+    const $=s=>document.getElementById(s);
+    const panel=$('caps-typed-export-template').content.firstElementChild.cloneNode(true);
+    $('caps-explicit-panel').append(panel);
+    const message=$('caps-typed-state'), policy=$('caps-typed-policy');
+    const buttons=['caps-typed-csv','caps-typed-xlsx','caps-typed-audit'].map($);
+    let pending=null, generation=0;
+    const remove=()=>{
+        pending=null;generation++;
+        buttons.forEach(b=>b.disabled=true);
+        message.textContent='Run explicit mapping, then apply the current export profile.';
+    };
+    policy.onchange=remove;
+    document.addEventListener('caps-mapping-invalidated',remove);
+    $('caps-typed-prepare').onclick=async ()=>{
+        remove();const attempt=generation;
+        try {
+            const preview=CapsMappingUI.get(), file=policy.files[0];
+            if(!preview||!file)throw Error('Run explicit mapping and choose an authority-approved export profile.');
+            if(file.size>1048576)throw Error('Export profile exceeds the allowed size.');
+            const evidence=await CapsTypedExport.prepare(preview,await file.text());
+            if(attempt!==generation||preview!==CapsMappingUI.get())return;
+            pending={preview,evidence};
+            message.textContent=evidence.accepted.length+' rows exportable · '+evidence.rejected.length+' rejected · '+
+                evidence.issues.length+' source issues · '+evidence.unclassifiedTables.length+' unmapped tables. '+
+                (evidence.partial?'Partial output, not a complete conversion.':'Selected scope accounted for.');
+            buttons[0].disabled=buttons[1].disabled=!evidence.accepted.length;
+            buttons[2].disabled=false;
+        }catch(error){if(attempt===generation)message.textContent=error.message;}
+    };
+    function download(name,data,mime){
+        const url=URL.createObjectURL(new Blob([data],{type:mime})), a=document.createElement('a');
+        a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+    }
+    async function write(format){
+        const run=pending;
+        if(!run||run.preview!==CapsMappingUI.get()){remove();return;}
+        const stem=run.evidence.partial?'CAPS_PARTIAL':'CAPS';
+        try {
+            const file=format==='xlsx'?await CapsTypedExport.xlsx(run.evidence):CapsTypedExport.csv(run.evidence);
+            const bytes=typeof file==='string'?new TextEncoder().encode(file):file;
+            const digest=await XYInventory.hash(bytes);
+            if(run!==pending||run.preview!==CapsMappingUI.get())return;
+            const name=stem+'.'+format;
+            download(name,bytes,format==='xlsx'?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'text/csv;charset=utf-8');
+            run.evidence.outputs={...run.evidence.outputs,[format]:{file:name,digest,rows:run.evidence.accepted.length}};
+        }catch(error){if(run===pending)message.textContent=error.message;}
+    }
+    buttons[0].onclick=()=>write('csv');
+    buttons[1].onclick=()=>write('xlsx');
+    buttons[2].onclick=()=>{
+        if(!pending||pending.preview!==CapsMappingUI.get()){remove();return;}
+        download('CAPS_export_audit.json',JSON.stringify(pending.evidence,null,2),'application/json');
+    };
+})();
