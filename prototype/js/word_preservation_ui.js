@@ -1,4 +1,4 @@
-(() => {
+const WordPreservationUI = (() => {
     'use strict';
     const $=id=>document.getElementById(id);
     document.getElementById('xy-audit').before(document.getElementById('word-preserve-template').content.cloneNode(true));
@@ -83,4 +83,5 @@
     $('word-preserve-prev').onclick=()=>{offset-=pageSize;refresh();};
     $('word-preserve-next').onclick=()=>{offset+=pageSize;refresh();};
     invalidate();
+    return {get:()=>current};
 })();

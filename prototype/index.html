@@ -176,5 +176,37 @@
 </template>
 <script src="js/word_preservation.js"></script>
 <script src="js/word_preservation_ui.js"></script>
+<template id="caps-mapping-template">
+<details id="caps-explicit-panel" class="xy-panel" style="margin:1rem">
+  <summary>Explicit CAPS mapping · DN/MESC matrix</summary>
+  <p>Map physical rows and columns from structured Word HTML. No column guessing, padding or fuzzy database matches. This is a preview, not a CAPS import file.</p>
+  <button type="button" id="caps-map-use-current">Use current structured Word run</button>
+  <label>Structured HTML <input type="file" id="caps-map-html" accept=".html"></label>
+  <label>Matching audit JSON <input type="file" id="caps-map-audit" accept=".json"></label>
+  <button type="button" id="caps-map-load">Load matching files</button>
+  <form id="caps-map-form">
+    <fieldset><legend>Matrix rule</legend>
+      <label>CAPS layout <select required name="profile" id="caps-map-profile"><option value="">Choose layout</option><option value="caps-30">30 columns</option><option value="caps-28">28 columns (no Ca in or Rating)</option></select></label>
+      <label>Physical table <select required id="caps-map-table"><option value="">Load source first</option></select></label>
+      <label style="display:inline-block">DN header row <input name="headerRow" type="number" min="1" step="1" required style="width:5em"></label>
+      <label style="display:inline-block">First data row <input name="firstRow" type="number" min="1" step="1" required style="width:5em"></label>
+      <label style="display:inline-block">Last data row <input name="lastRow" type="number" min="1" step="1" required style="width:5em"></label>
+      <label style="display:inline-block">MESC prefix column <input name="prefixColumn" type="number" min="1" step="1" required style="width:5em"></label>
+      <label style="display:inline-block">First size column <input name="firstSizeColumn" type="number" min="1" step="1" required style="width:5em"></label>
+      <label style="display:inline-block">Last size column <input name="lastSizeColumn" type="number" min="1" step="1" required style="width:5em"></label>
+      <label style="display:inline-block">Suffix digit count <input name="suffixWidth" type="number" min="1" step="1" required style="width:5em"></label>
+      <label>Exact not-applicable marker <input name="marker" type="text" required size="5"></label>
+    </fieldset>
+    <p><label>Versioned DB snapshot (optional) <input type="file" id="caps-map-db" accept=".json"></label></p>
+    <div id="caps-map-bindings"></div>
+    <button type="submit">Preview explicit mapping</button>
+  </form>
+  <p role="status" id="caps-map-status">Load a structured Word run to begin.</p>
+  <button type="button" id="caps-map-evidence" disabled>Download mapping evidence JSON</button>
+  <div id="caps-map-preview"></div>
+</details>
+</template>
+<script src="js/caps_explicit.js"></script>
+<script src="js/caps_explicit_ui.js"></script>
 </body>
 </html>
