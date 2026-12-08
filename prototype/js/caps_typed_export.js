@@ -66,15 +66,65 @@ const CapsTypedExport = (() => {
             const sources=field.sources||[];
             // Range limits and titles can explain a value without being exported as that value.
             if(field.rule==='configured run series within explicit inclusive bounds')return [];
-            if(field.column==='MESC number')
-                return sources.map(x=>x.raw).join('')===field.value?sources:[];
-            return sources.filter(x=>typeof x.raw==='string'&&(typeof field.value==='number'
-                ? /^\d+(?:\.\d+)?$/.test(x.raw)&&Number(x.raw)===field.value
-                : x.raw===field.value));
+            const direct=field.column==='MESC number'
+                ? (sources.map(x=>x.raw).join('')===field.value?sources:[])
+                : sources.filter(x=>typeof x.raw==='string'&&(typeof field.value==='number'
+                    ? /^\d+(?:\.\d+)?$/.test(x.raw)&&Number(x.raw)===field.value
+                    : x.raw===field.value));
+            return direct.length?[{column:field.column,value:field.value,sources:direct}]:[];
         }));
-        return {wordSha:run.wordSha,htmlSha:run.htmlSha,
-            exported:serialized?transferSources(run.accepted):[],
-            notExported:transferSources(run.rejected)};
+        const exportedGroups=serialized?transferSources(run.accepted):[];
+        const rejectedGroups=transferSources(run.rejected);
+        return {wordSha:run.wordSha,htmlSha:run.htmlSha,exportedGroups,rejectedGroups,
+            exported:exportedGroups.flatMap(x=>x.sources),notExported:rejectedGroups.flatMap(x=>x.sources)};
+    }
+    function linkOriginalWord(transfer,report,link){
+        if(link?.schema!=='caps-original-link/v1'||link.workingWordSha!==transfer.wordSha||
+            link.workingHtmlSha!==transfer.htmlSha||link.originalWordSha!==report?.revision||
+            link.originalHtmlSha!==report?.htmlSha256||link.workingWordSha===link.originalWordSha||
+            !Array.isArray(link.links)||!link.links.length||link.links.length>60000)
+            throw Error('The source link must match both the working conversion and the selected original Word document.');
+        const facts=new Map(report.dispositions.map(x=>[x.id,x])), children=new Map();
+        for(const fact of facts.values()){
+            const items=children.get(fact.owner)||[];items.push(fact);children.set(fact.owner,items);
+        }
+        function occurrence(id){
+            const f=facts.get(id);
+            if(f?.kind!=='cell'||f.status!=='preserved'||!f.htmlId)return null;
+            const ps=(children.get(id)||[]).filter(x=>x.kind==='paragraph');
+            const tx=ps.map(p=>(children.get(p.id)||[]).filter(x=>x.kind==='text'));
+            if(tx.flat().some(x=>x.status!=='preserved'))return null;
+            return {id:f.id,part:f.part,path:f.path,raw:tx.map(p=>p.map(x=>x.text).join('')).join('\n')};
+        }
+        const key=(col,ids)=>JSON.stringify([col,ids]);
+        const links=new Map(), validIds=ids=>Array.isArray(ids)&&ids.length>0&&ids.length<=8&&
+            new Set(ids).size===ids.length&&ids.every(id=>typeof id==='string'&&id.length<=400);
+        for(const row of link.links){
+            if(typeof row?.column!=='string'||!validIds(row.workingIds)||!validIds(row.originalIds)||
+                row.workingIds.some(id=>!id.startsWith(link.workingWordSha+':')))
+                throw Error('The source link contains an invalid cell group.');
+            const k=key(row.column,row.workingIds);
+            if(links.has(k))throw Error('The source link contains conflicting or repeated working-cell groups.');
+            const originals=row.originalIds.map(occurrence);
+            if(originals.some(x=>!x))throw Error('The source link points to a missing or unpreserved original cell.');
+            links.set(k,originals);
+        }
+        let linked=0, unlinked=0;
+        const resolve=(groups,exported)=>groups.flatMap(field=>{
+            const originals=links.get(key(field.column,field.sources.map(x=>x.id)));
+            if(!originals){if(exported)unlinked++;return [];}
+            const value=field.value, compact=s=>s.replace(/\s+/g,'');
+            const same=field.column==='MESC number'?typeof value==='string'&&/^\d{10}$/.test(value)&&
+                originals.map(x=>compact(x.raw)).join('')===value
+                : originals.length===1&&(typeof value==='number'
+                    ? /^\d+(?:\.\d+)?$/.test(originals[0].raw.trim())&&Number(originals[0].raw.trim())===value
+                    : originals[0].raw.trim()===value.trim());
+            if(!same)throw Error('An original cell does not match the transferred value for '+field.column+'.');
+            if(exported)linked++;
+            return originals;
+        });
+        const exported=resolve(transfer.exportedGroups,true),notExported=resolve(transfer.rejectedGroups,false);
+        return {wordSha:report.revision,htmlSha:report.htmlSha256,exported,notExported,linked,unlinked};
     }
     function matrix(run){
         if(!run.accepted.length)throw Error('No rows satisfy the selected export policy; use the exception report.');
@@ -115,5 +165,5 @@ const CapsTypedExport = (() => {
             }).join('')+'</row>').join('')+'</sheetData></worksheet>');
         return zip.generateAsync({type:'uint8array',compression:'DEFLATE'});
     }
-    return {prepare,csv,xlsx,wordTransferEvidence};
+    return {prepare,csv,xlsx,wordTransferEvidence,linkOriginalWord};
 })();

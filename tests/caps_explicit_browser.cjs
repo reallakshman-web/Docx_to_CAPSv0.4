@@ -141,6 +141,40 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
     afterExport.colors.filter(([t])=>t==='-').every(([,c])=>c==='yellow')&&
     afterExport.colors.some(([t,c])=>t===''&&c===null));
   const proof=JSON.parse(files.audit.data);
+  await p.evaluate(x=>{window.testCapsProof=x;},proof);
+  const originalFixture=await p.evaluate(async input=>{
+   const zip=await JSZip.loadAsync(input,{base64:true});
+   const xml=await zip.file('word/document.xml').async('string');
+   zip.file('word/document.xml',xml.replace('</w:body>','<w:p><w:r><w:t>Original-only note</w:t></w:r></w:p></w:body>'));
+   const bytes=await zip.generateAsync({type:'arraybuffer'}), converted=await WordPreservation.convert(bytes);
+   const report=await converted.review(), cells=report.dispositions.filter(f=>f.kind==='cell');
+   const current=WordPreservationUI.get().report;
+   const links=CapsTypedExport.wordTransferEvidence(window.testCapsProof).exportedGroups.map(g=>({
+    column:g.column,workingIds:g.sources.map(x=>x.id),
+    originalIds:g.sources.map(x=>cells.find(c=>c.path===x.path&&c.part===x.part)?.id)
+   }));
+   return {docx:await zip.generateAsync({type:'base64'}),link:{schema:'caps-original-link/v1',
+    originalWordSha:report.revision,originalHtmlSha:report.htmlSha256,workingWordSha:current.revision,workingHtmlSha:current.htmlSha256,links}};
+  },fixture);
+  await p.locator('#caps-original-options summary').click();
+  await p.locator('#caps-original-docx').setInputFiles({name:'original.docx',mimeType:'application/octet-stream',buffer:Buffer.from(originalFixture.docx,'base64')});
+  const linkFile=async link=>p.locator('#caps-original-links').setInputFiles({name:'links.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(link))});
+  await linkFile({...originalFixture.link,originalWordSha:'a'.repeat(64)});
+  await p.locator('#caps-typed-original-review').click();
+  await p.waitForFunction(()=>document.querySelector('#caps-original-status').textContent.includes('must match both'));
+  check('wrong original document hash refuses source-link review',!(await p.locator('#caps-typed-original-review').isDisabled()));
+  await linkFile(originalFixture.link);
+  const originalDownload=p.waitForEvent('download');
+  await p.locator('#caps-typed-original-review').click();
+  const od=await originalDownload;
+  check('linked original filename uses the original source filename',od.suggestedFilename()==='original-CAPS-original-review.docx');
+  check('linked review retains original-only content and paints transferred fields on original XML',await p.evaluate(async raw=>{
+    const z=await JSZip.loadAsync(raw,{base64:true});
+    const a=new DOMParser().parseFromString(await z.file('word/document.xml').async('string'),'text/xml');
+    const rs=[...a.getElementsByTagNameNS(XYInventory.W,'r')];
+    const look=t=>rs.find(e=>e.textContent===t)?.getElementsByTagNameNS(XYInventory.W,'highlight')[0]?.getAttributeNS(XYInventory.W,'val');
+    return look('Original-only note')==='yellow'&&look('031')==='green'&&look('071')==='yellow';
+  },fs.readFileSync(await od.path()).toString('base64')));
   const expectedDigest=require('node:crypto').createHash;
   check('typed export keeps one proven row and explicitly reports two rejected rows',
       proof.accepted.length===1&&proof.rejected.length===2&&proof.partial);
