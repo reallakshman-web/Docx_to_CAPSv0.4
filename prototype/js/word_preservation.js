@@ -221,7 +221,8 @@ const WordPreservation = (() => {
                     new Set(['tabs','suppressAutoHyphens','kinsoku','wordWrap','overflowPunct','topLinePunct','autoSpaceDE','autoSpaceDN','bidi','adjustRightInd','snapToGrid','spacing','ind','contextualSpacing','mirrorIndents','suppressOverlap','jc','textDirection','textAlignment','textboxTightWrap','outlineLvl','divId','cnfStyle','rPr','sectPr','pPrChange']);
                 pr.insertBefore(style,[...pr.children].find(e=>later.has(e.localName))||null);
             }
-            if (run) style.setAttributeNS(W,'w:val',value==='changed'?'yellow':'magenta');
+            if (run) style.setAttributeNS(W,'w:val',value==='caps-exported'?'green':
+                ['changed','html-only'].includes(value)?'yellow':'magenta');
             else {
                 style.setAttributeNS(W,'w:val','clear');
                 style.setAttributeNS(W,'w:color','auto');
@@ -283,7 +284,54 @@ const WordPreservation = (() => {
             }
             return {bytes:await copy.generateAsync({type:'uint8array',compression:'DEFLATE'}),report,marked};
         }
-        return {html,revision,review,highlighted};
+        async function capsHighlighted(evidence,report) {
+            if(evidence?.wordSha!==revision||report?.revision!==revision||
+                evidence.htmlSha!==report.htmlSha256||report.htmlSha256!==await sha256(new TextEncoder().encode(html)))
+                throw Error('The Word document, structured HTML and CAPS export are not from the same conversion.');
+            const facts=new Map(report.dispositions.map(x=>[x.id,x]));
+            const children=new Map();
+            for(const x of facts.values()){
+                const list=children.get(x.owner)||[];list.push(x);children.set(x.owner,list);
+            }
+            const tokens=source=>{
+                const f=facts.get(source?.id);
+                if(f?.kind!=='cell'||f.status!=='preserved'||f.part!==source.part||f.path!==source.path)return [];
+                const paragraphs=(children.get(f.id)||[]).filter(x=>x.kind==='paragraph');
+                const groups=paragraphs.map(p=>(children.get(p.id)||[]).filter(x=>x.kind==='text'));
+                if(groups.map(t=>t.map(x=>x.text).join('')).join('\n')!==source.raw)return [];
+                return groups.flat().filter(x=>x.status==='preserved').map(x=>x.id);
+            };
+            const green=new Set(evidence.exported.flatMap(tokens));
+            for(const id of evidence.notExported.flatMap(tokens))green.delete(id);
+            const copied=await JSZip.loadAsync(bytes);
+            const counts={green:0,yellow:0};
+            for(const p of parts){
+                const clone=xml(await copied.file(p.part).async('string'));
+                const index=collectPart(clone,p.part,revision), runs=new Map();
+                for(const r of index.records){
+                    if((r.kind!=='text'||!r.text.trim())&&r.kind!=='exception')continue;
+                    const node=index.byNode.get(r.id);
+                    let run=node;
+                    while(run&&!tag(run,'r'))run=run.parentElement;
+                    if(!run)continue;
+                    const list=runs.get(run)||[];list.push(r);runs.set(run,list);
+                }
+                let dirty=false;
+                for(const [run,list] of runs){
+                    const visible=list.filter(x=>x.kind==='text');
+                    if(!visible.length||visible.some(x=>facts.get(x.id)?.status!=='preserved')||
+                        !run.getElementsByTagNameNS(W,'t').length)continue;
+                    // Word applies highlight to the entire run. Never paint a mixed run green.
+                    const exported=list.every(x=>x.kind==='text'&&green.has(x.id));
+                    if(mark(clone,run,exported?'caps-exported':'html-only')){
+                        counts[exported?'green':'yellow']++;dirty=true;
+                    }
+                }
+                if(dirty)copied.file(p.part,new XMLSerializer().serializeToString(clone));
+            }
+            return {bytes:await copied.generateAsync({type:'uint8array',compression:'DEFLATE'}),counts};
+        }
+        return {html,revision,review,highlighted,capsHighlighted};
     }
     return {convert};
 })();

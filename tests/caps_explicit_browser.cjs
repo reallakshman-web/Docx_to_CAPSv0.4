@@ -106,11 +106,40 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
   await p.locator('#caps-typed-policy').setInputFiles({name:'fixture-policy.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(profile))});
   await p.locator('#caps-typed-prepare').click();
   await p.waitForFunction(()=>!document.getElementById('caps-typed-csv').disabled);
+  const transferButton=p.locator('#caps-typed-word-review');
+  async function reviewColors(){
+   const wait=p.waitForEvent('download');await transferButton.click();const d=await wait;
+   const bytes=fs.readFileSync(await d.path());
+   return p.evaluate(async({source,out})=>{
+    const z=async b=>JSZip.loadAsync(b,{base64:true});
+    const sourceDoc=await z(source), reviewDoc=await z(out);
+    const original=await sourceDoc.file('word/document.xml').async('string');
+    const xml=await reviewDoc.file('word/document.xml').async('string');
+    const parse=s=>new DOMParser().parseFromString(s,'text/xml');
+    const visible=s=>[...parse(s).getElementsByTagNameNS(XYInventory.W,'t')].map(x=>x.textContent);
+    const colors=[...parse(xml).getElementsByTagNameNS(XYInventory.W,'r')].flatMap(r=>{
+      const t=r.getElementsByTagNameNS(XYInventory.W,'t')[0];
+      return t?[[t.textContent,r.getElementsByTagNameNS(XYInventory.W,'highlight')[0]?.getAttributeNS(XYInventory.W,'val')??null]]:[];
+    });
+    return {colors,sameText:JSON.stringify(visible(original))===JSON.stringify(visible(xml))};
+   },{source:fixture,out:bytes.toString('base64')});
+  }
+  const beforeExport=await reviewColors();
+  check('prepared preview cannot paint a Word run green',beforeExport.sameText&&
+    !beforeExport.colors.some(([,color])=>color==='green')&&beforeExport.colors.some(([t,c])=>t==='031'&&c==='yellow'));
   const files={};
   for(const format of ['csv','xlsx','audit']){
    const request=p.waitForEvent('download');await p.locator('#caps-typed-'+format).click();
    const file=await request;files[format]={name:file.suggestedFilename(),data:fs.readFileSync(await file.path())};
   }
+  const afterExport=await reviewColors();
+  const greens=afterExport.colors.filter(([,c])=>c==='green').map(([t])=>t).sort();
+  check('review marks only exported split MESC and matching DN green, without modifying text',
+    afterExport.sameText&&assert.deepEqual(greens,['0123456','031','25'])===undefined);
+  check('rejected duplicate and skipped cells remain yellow while empty content stays unmarked',
+    afterExport.colors.filter(([t])=>t==='071').every(([,c])=>c==='yellow')&&
+    afterExport.colors.filter(([t])=>t==='-').every(([,c])=>c==='yellow')&&
+    afterExport.colors.some(([t,c])=>t===''&&c===null));
   const proof=JSON.parse(files.audit.data);
   const expectedDigest=require('node:crypto').createHash;
   check('typed export keeps one proven row and explicitly reports two rejected rows',
@@ -136,7 +165,7 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
   if(process.env.WORD_PRESERVATION_OUTPUT) for(const {name,data} of Object.values(files))
    fs.writeFileSync(path.join(process.env.WORD_PRESERVATION_OUTPUT,name),data);
   await p.locator('#caps-map-profile').selectOption('caps-28');
-  check('changing mapping disables previous typed output',await p.locator('#caps-typed-xlsx').isDisabled());
+  check('changing mapping disables previous typed output and Word transfer review',await p.locator('#caps-typed-xlsx').isDisabled()&&await transferButton.isDisabled());
 
   if(process.env.WORD_PRESERVATION_NATIVE){
    await p.locator('#caps-map-db').setInputFiles([]);
