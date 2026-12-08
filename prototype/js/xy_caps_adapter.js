@@ -84,14 +84,17 @@ const XYCapsAdapter = (() => {
         } else if(column==='Comp. code' && row[column]===(cfg.general.comp_code_default||'E&P')) {
             evidence.status='OBSERVED_CONFIG_DERIVATION';
             evidence.dependencies=[{path:'general.comp_code_default',value:cfg.general.comp_code_default}];
-        } else if(column==='Size 1 (DN)' && link?.rule_id==='THERMOWELL_FIXED_DN50/v1' && row[column]===50) {
-            evidence.status='OBSERVED_RULE_DERIVATION';
-            evidence.dependencies=[{rule:link.rule_id,parameter:'fixed_dn',value:50}];
-        } else if(column==='Size 1 (NPS)' && row[column]===cfg.dn_to_nps_map[String(row['Size 1 (DN)'])]) {
-            const fixed=link?.rule_id==='THERMOWELL_FIXED_DN50/v1' && row['Size 1 (DN)']===50;
-            evidence.status=fixed?'OBSERVED_RULE_AND_CONFIG_LOOKUP':'CONFIG_LOOKUP_INPUT_LINEAGE_UNRESOLVED';
+        } else if(column==='Size 1 (DN)' && link?.rule_id==='THERMOWELL_SOURCE_DN_OR_UNRESOLVED/v2' &&
+            row[column]!=null&&capsThermowellDN(link.title)===row[column]) {
+            const heading=adapter.links.filter(x=>x.section_id===link.section_id&&x.region==='thead'&&x.text.trim()===link.title);
+            if(heading.length===1){
+                evidence.status='OBSERVED_HTML_DERIVATION';evidence.dependencies=heading;
+            }
+        } else if(column==='Size 1 (NPS)' && row['Size 1 (DN)']!=null &&
+            row[column]===cfg.dn_to_nps_map[String(row['Size 1 (DN)'])]) {
+            evidence.status='CONFIG_LOOKUP_INPUT_LINEAGE_UNRESOLVED';
             evidence.dependencies=[{path:'dn_to_nps_map.'+row['Size 1 (DN)'],value:row[column]},
-                {field:'Size 1 (DN)',value:row['Size 1 (DN)'],rule:fixed?link.rule_id:null,status:fixed?'RULE_CONSTANT':'UPSTREAM_UNVERIFIED'}];
+                {field:'Size 1 (DN)',value:row['Size 1 (DN)'],status:'UPSTREAM_UNVERIFIED'}];
         }
         return evidence;
     }

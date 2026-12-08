@@ -284,6 +284,71 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
         JSON.stringify(['Ca (mm)','Ca (in)']));
   },profileData);
   check('editing only allowance changes exactly the two allowance columns for each row',onlyChanged);
+
+  // Structured Word can store title, headings and data as independent physical tables.
+  await p.locator('#caps-map-db').setInputFiles([]);
+  const roleDoc=await p.evaluate(async()=>{
+   const z=new JSZip(),cell=t=>'<w:tc><w:p><w:r><w:t>'+t+'</w:t></w:r></w:p></w:tc>';
+   const tbl=(...rows)=>'<w:tbl>'+rows.map(r=>'<w:tr>'+r.map(cell).join('')+'</w:tr>').join('')+'</w:tbl>';
+   z.file('word/document.xml','<w:document xmlns:w="'+XYInventory.W+'"><w:body>'+
+    tbl(['Thermowell DN 40',''])+tbl(['Length (mm)','MESC number'])+
+    tbl(['230','0123450071'],['255','0123450072'],['','0123450073'])+
+    tbl(['Assembly DN 25',''])+tbl(['Lap joint flange','2','0123450074'])+
+    tbl(['Assembly DN 50',''])+tbl(['Lap joint flange','1','0123450074'])+
+    tbl(['Other thermowell DN 40-50',''])+'</w:body></w:document>');
+   return z.generateAsync({type:'base64'});
+  });
+  await p.locator('#fileInput').setInputFiles({name:'roles.docx',mimeType:'application/octet-stream',buffer:Buffer.from(roleDoc,'base64')});
+  await p.locator('#xy-tab-diffhtml').click();await p.locator('#word-preserve-run').click();
+  await p.waitForFunction(()=>!document.getElementById('word-preserve-html').disabled);
+  await p.locator('#xy-tab-caps').click();await p.locator('#caps-map-use-current').click();
+  await p.waitForFunction(()=>document.getElementById('caps-map-table').options.length===9);
+  await profileImport({...profileData,version:'3'});
+  const contextByIndex=n=>p.locator('[name=contextTableId]').selectOption({index:n});
+  await configureRows(3,'thermowell',{family:'LI',mescColumn:2,lastRow:3,componentColumn:'',contextRow:1,contextColumn:1,stemLengthColumn:1,stemHeaderRow:1});
+  await contextByIndex(1);await p.locator('[name=stemHeaderTableId]').selectOption({index:2});
+  v=await preview();
+  check('thermowell retains its explicit 40 DN, literal MESC, length and title/header evidence',
+    v.records.length===2&&v.issues.length===1&&v.records[0].mesc==='0123450071'&&
+    v.records[0].stemLengthMm===230&&v.records[1].stemLengthMm===255&&v.records.every(r=>
+      field(r,'Size 1 (DN)').value===40&&field(r,'Size 1 (DN)').sources[0].raw==='Thermowell DN 40'&&
+      r.source.some(x=>x.raw==='Length (mm)')&&field(r,'Mat. code').status==='unmapped'));
+  check('a range, decimal nominal size or missing DN is not accepted as a single thermowell DN',await p.evaluate(()=>
+    ['Thermowell DN 40-50','Thermowell DN 40.5','Thermowell','Thermowell DN 40 and 50'].every(t=>capsThermowellDN(t)===null)));
+  check('legacy adapter never assumes 50 or supplied-looking material for a thermowell',await p.evaluate(()=>{
+    const html=t=>'<table><thead><tr><th>'+t+'</th><th>MESC number</th></tr></thead><tbody><tr><td>255</td><td>0123450072</td></tr></tbody></table>';
+    const run=t=>XYCapsEngine.transform(XYCapsAdapter.adapt(html(t)).html,{}).records[0];
+    const a=run('Thermowell DN 40'),b=run('Thermowell');
+    return a['Size 1 (DN)']===40&&b['Size 1 (DN)']===null&&a['MESC number']==='0123450072'&&a['Mat. code']==='';
+  }));
+  await configureRows(5,'assembly',{family:'FL',lastRow:1,mescColumn:3,componentColumn:1,useQuantityColumn:2,contextRow:1,contextColumn:1});
+  await contextByIndex(4);v=await preview();
+  check('unmatched lap-flange remains a quantity-bearing assembly use, not an invented CAPS record',
+    v.records.length===0&&v.assemblyUses.length===1&&v.assemblyUses[0].quantity===2&&
+    v.assemblyUses[0].disposition==='approved-catalog-required');
+  const joint=(dn,Material='EXAMPLE')=>({kind:'single',family:'FL',mesc:'0123450074',dn,component:'Lap joint flange',values:{Material}});
+  await cat([joint(80)]);v=await preview();
+  check('assembly uses the exact class catalog DN, not title DN, and no bolt quantity is invented',
+    v.records.length===1&&v.assemblyUses[0].assemblyTitle==='Assembly DN 25'&&
+    field(v.records[0],'Size 1 (DN)').value===80&&field(v.records[0],'Number of bolts').status==='unmapped'&&
+    field(v.records[0],'Mat. code').value==='EXAMPLE');
+  await p.locator('#caps-map-add').click();
+  await configureRows(7,'assembly',{family:'FL',lastRow:1,mescColumn:3,componentColumn:1,useQuantityColumn:2,contextRow:1,contextColumn:1});
+  await contextByIndex(6);await preview();await p.locator('#caps-map-add').click();await p.locator('#caps-map-combine').click();
+  const uses=await p.evaluate(()=>CapsMappingUI.get());
+  check('two separate assembly uses remain auditable, with one exact catalog record',
+    uses.records.length===1&&uses.records[0].assemblyUses.length===2&&uses.assemblyUses.length===2&&
+    assert.deepEqual(uses.assemblyUses.map(x=>x.quantity),[2,1])===undefined);
+  await fill('family','');v=await preview();
+  check('a mixed assembly needs no family guess when its exact catalog occurrence is unique',
+    v.records.length===1&&v.assemblyUses[0].family===null&&v.assemblyUses[0].catalogFamily==='FL');
+  await cat([joint(80),{...joint(80),family:'OTHER'}]);v=await preview();
+  check('same identifier and description across different catalog families stays ambiguous',
+    v.records.length===0&&v.assemblyUses[0].disposition==='ambiguous-catalog-component');
+  await fill('family','FL');
+  await cat([joint(80),joint(100)]);v=await preview();
+  check('two exact description candidates with different DNs stay ambiguous',v.records.length===0&&
+    v.assemblyUses[0].disposition==='ambiguous-catalog-component'&&v.assemblyUses[0].catalogRecords.length===2);
   check('no uncaught browser errors',!errors.length);
   console.log(JSON.stringify({checks,total:checks.length}));
  }finally{await browser.close();}

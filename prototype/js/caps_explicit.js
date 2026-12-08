@@ -9,6 +9,7 @@ const CapsExplicit = (() => {
     const key=(id,dn)=>JSON.stringify([id,dn]);
     const contextKey=r=>JSON.stringify([r.mesc,r.kind||'single',r.family??null,r.dn??null,
         r.branchDn??null,r.pipeDn??null,r.variant??null,r.component??null]);
+    const assemblyKey=(mesc,family,component)=>JSON.stringify([mesc,family,component]);
     const profiles = Object.freeze({
         'caps-30': Object.freeze(XYCapsColumns.slice()),
         'caps-28': Object.freeze(XYCapsColumns.filter(c=>!['Ca (in)','Rating'].includes(c)))
@@ -52,7 +53,7 @@ const CapsExplicit = (() => {
         const positive=x=>Number.isSafeInteger(x)&&x>0;
         if(contextual&&(!exactText(value.classId)||!exactText(value.revision)))
             throw Error('Contextual catalog must declare its class and revision.');
-        const rows=new Map(), fields=new Set();
+        const rows=new Map(), assemblies=new Map(), assembliesAcrossFamilies=new Map(), fields=new Set();
         value.rows.forEach((record,index)=>{
             if(typeof record?.mesc!=='string'||!/^[0-9]{10}$/.test(record.mesc)||
                 (contextual?(!exactText(record.family)||
@@ -71,9 +72,18 @@ const CapsExplicit = (() => {
                 if(!Object.hasOwn(record.values,name)||typeof unit!=='string'||!unit.trim())throw Error('Invalid DB unit for '+name+' on record '+(index+1)+'.');
             }
             const k=contextual?contextKey(record):key(record.mesc,record.dn), matches=rows.get(k)||[];
-            matches.push({record,index:index+1});rows.set(k,matches);
+            const entry={record,index:index+1};
+            matches.push(entry);rows.set(k,matches);
+            if(contextual&&record.kind==='single'&&record.component){
+                const a=assemblyKey(record.mesc,record.family,record.component);
+                const candidates=assemblies.get(a)||[];
+                candidates.push(entry);assemblies.set(a,candidates);
+                const across=assemblyKey(record.mesc,null,record.component);
+                const other=assembliesAcrossFamilies.get(across)||[];
+                other.push(entry);assembliesAcrossFamilies.set(across,other);
+            }
         });
-        return {schema:value.schema,classId:value.classId,revision:value.revision,version:value.version,authority:value.authority,digest:await XYInventory.hash(raw),rows,fields};
+        return {schema:value.schema,classId:value.classId,revision:value.revision,version:value.version,authority:value.authority,digest:await XYInventory.hash(raw),rows,assemblies,assembliesAcrossFamilies,fields};
     }
     function map(source, plan, db=null) {
         const columns=profiles[plan.profile];
@@ -82,7 +92,7 @@ const CapsExplicit = (() => {
         if(classProfile&&classProfile.layout!==plan.profile)throw Error('Class profile uses a different CAPS layout.');
         const catalogMismatch=db?.schema==='caps-db/v2'&&(!classProfile||db.classId!==classProfile.classId||db.revision!==classProfile.revision);
         const mode=plan.mode||'matrix';
-        if(!['matrix','pair','range','bolt'].includes(mode))throw Error('Select a supported source layout.');
+        if(!['matrix','pair','range','bolt','thermowell','assembly'].includes(mode))throw Error('Select a supported source layout.');
         const chosen=source.tables.find(t=>t.id===plan.tableId);
         if(!chosen)throw Error('Select a preserved table from the current Word revision.');
         const first=position(plan.firstRow,'First data row'), last=position(plan.lastRow,'Last data row');
@@ -95,9 +105,10 @@ const CapsExplicit = (() => {
         if(mode==='matrix'&&(first<=h||right<left||prefixCol>=left||width>=10||right>sectionCells(chosen.rows[h-1]).length))
             throw Error('Row/column ranges or suffix length do not fit the selected matrix.');
         const controls=mode==='pair'?['runColumn','branchColumn']:mode==='range'?['branchColumn','minColumn','maxColumn']:
-            mode==='bolt'?['pipeColumn','variantColumn']:[], distinct=[left];
+            mode==='bolt'?['pipeColumn','variantColumn']:mode==='thermowell'?['stemLengthColumn']:mode==='assembly'?['useQuantityColumn']:[], distinct=[left];
         if(mode==='matrix')distinct.push(prefixCol);
         for(const n of controls)distinct.push(position(plan[n],n));
+        if(mode==='assembly'&&!plan.componentColumn)throw Error('Select the assembly component description column.');
         const contextualColumns=['familyColumn','componentColumn'];
         if(mode==='bolt')contextualColumns.push('boltCountColumn','boltLengthColumn','boltDiameterColumn');
         for(const k of contextualColumns)if(plan[k])distinct.push(position(plan[k],k));
@@ -116,21 +127,52 @@ const CapsExplicit = (() => {
             if(!columns.includes(field)||['MESC number','Size 1 (DN)'].includes(field)||typeof name!=='string'||!name||
                 !db?.fields.has(name))throw Error('Invalid or unavailable DB binding for '+field+'.');
         }
-        const cellFacts=(cell)=>{
+        const cellFacts=(cell,context=false)=>{
             const row=cell?.parentElement;
             const fact=source.ledger.get(id(cell));
             if(!cell||fact?.kind!=='cell'||fact.status!=='preserved'||fact.owner!==id(row)||
-                cell.colSpan!==1||cell.hasAttribute('data-vertical-merge')||row.hasAttribute('data-grid-before')||
+                (!context&&cell.colSpan!==1)||cell.hasAttribute('data-vertical-merge')||row.hasAttribute('data-grid-before')||
                 row.hasAttribute('data-grid-after')||cell.querySelector('table, [data-kind="story"]'))return null;
             return {id:fact.id,part:fact.part,path:fact.path,raw:cellText(cell)};
         };
         const read=(cells,n)=>cellFacts(cells[n-1]);
+        let context, thermowellDN=null;
+        if(mode==='thermowell'||mode==='assembly'){
+            const t=source.tables.find(x=>x.id===plan.contextTableId);
+            const contextRow=position(plan.contextRow,'Title row'), contextColumn=position(plan.contextColumn,'Title cell');
+            if(!t||t.part!==chosen.part||t.table.parentElement.closest('[data-source-id]')!==chosen.table.parentElement.closest('[data-source-id]')||
+                t.number>chosen.number||(t.id===chosen.id&&contextRow>=first))
+                throw Error('Select an earlier title in the same Word story or table, before the data rows.');
+            context=cellFacts(t.rows[contextRow-1]?sectionCells(t.rows[contextRow-1])[contextColumn-1]:null,true);
+            if(!context?.raw.trim())throw Error('Selected title cell must contain preserved text.');
+            if(mode==='thermowell'){
+                thermowellDN=capsThermowellDN(context.raw);
+                if(thermowellDN===null)
+                    throw Error('Choose a thermowell title with one explicit DN, not an absent DN or a range.');
+            }
+        }
+        let typedHeaders=[];
+        if(mode==='thermowell'){
+            const head=source.tables.find(x=>x.id===plan.stemHeaderTableId);
+            const title=source.tables.find(x=>x.id===plan.contextTableId);
+            const ri=position(plan.stemHeaderRow,'Thermowell column header row');
+            if(!head||head.number<title.number||head.number>chosen.number||
+                head.part!==chosen.part||head.table.parentElement.closest('[data-source-id]')!==chosen.table.parentElement.closest('[data-source-id]')||
+                (head.id===title.id&&ri<plan.contextRow)||(head.id===chosen.id&&ri>=first))
+                throw Error('Select the thermowell column headers between the title and data rows.');
+            const cells=head.rows[ri-1]?sectionCells(head.rows[ri-1]):[];
+            typedHeaders=[read(cells,plan.stemLengthColumn),read(cells,left)];
+            if(!/^length\s*\(\s*mm\s*\)$/i.test(typedHeaders[0]?.raw.trim()??'')||
+                !/^MESC(?:\s+(?:number|no\.?))?$/i.test(typedHeaders[1]?.raw.trim()??''))
+                throw Error('The selected physical columns must be headed Length (mm) and MESC number.');
+        }
+        const uses=[];
         const header=h?sectionCells(chosen.rows[h-1]):[], exclusions=[], issues=[], candidates=[];
         const validDN=f=>f&&integer(f.raw)&&Number(f.raw)>0;
         for(let row=first;row<=last;row++){
             const cells=sectionCells(chosen.rows[row-1]);
             for(let col=left;col<=right;col++){
-                const kind=mode==='matrix'?'single':mode==='bolt'?'bolt':'pair';
+                const kind=['matrix','thermowell','assembly'].includes(mode)?'single':mode==='bolt'?'bolt':'pair';
                 const token=read(cells,col), prefix=mode==='matrix'?read(cells,prefixCol):null;
                 const familyCell=plan.familyColumn?read(cells,plan.familyColumn):null;
                 const component=plan.componentColumn?read(cells,plan.componentColumn):null;
@@ -142,27 +184,53 @@ const CapsExplicit = (() => {
                 const branch=kind==='pair'?read(cells,plan.branchColumn):null;
                 const min=mode==='range'?read(cells,plan.minColumn):null,max=mode==='range'?read(cells,plan.maxColumn):null;
                 const pipe=mode==='bolt'?read(cells,plan.pipeColumn):null,variant=mode==='bolt'?read(cells,plan.variantColumn):null;
-                const source=[prefix,token,run,branch,min,max,pipe,variant,familyCell,component,boltCount,boltLength,boltDiameter].filter(Boolean);
+                const stemLength=mode==='thermowell'?read(cells,plan.stemLengthColumn):null;
+                const quantity=mode==='assembly'?read(cells,plan.useQuantityColumn):null;
+                const source=[prefix,token,run,branch,min,max,pipe,variant,familyCell,component,boltCount,boltLength,boltDiameter,stemLength,quantity,context,...typedHeaders].filter(Boolean);
                 const witness={row,column:col,source};
                 if(token?.raw===plan.marker){exclusions.push({...witness,reason:'Explicit not-applicable marker',status:'excluded'});continue;}
                 const mesc=mode==='matrix'?prefix&&token&&token.raw.length===width?prefix.raw+token.raw:null:token?.raw;
                 if(!mesc||!/^[0-9]{10}$/.test(mesc)||(mode==='matrix'&&(!/^\d+$/.test(prefix.raw)||!/^\d+$/.test(token.raw)))||
-                    (plan.familyColumn&&!family)||(plan.componentColumn&&!component?.raw)||((mode==='matrix'||mode==='pair')&&!validDN(run))||
+                    (plan.familyColumn&&!family)||(plan.componentColumn&&!component?.raw.trim())||((mode==='matrix'||mode==='pair')&&!validDN(run))||
                     (kind==='pair'&&!validDN(branch))||(mode==='range'&&(!validDN(min)||!validDN(max)||+min.raw>+max.raw))||
                     (kind==='bolt'&&(!validDN(pipe)||!variant?.raw||(plan.boltCountColumn&&!validDN(boltCount))||
                         (plan.boltLengthColumn&&!validDN(boltLength))||(plan.boltDiameterColumn&&!boltDiameter?.raw)))){
                     issues.push({...witness,reason:'Missing or unsupported physical cell, exact MESC, DN, family or bolt variant; no inference applied.'});continue;
                 }
-                const sizes=mode==='range'?runSizes.filter(n=>n>=+min.raw&&n<=+max.raw).sort((a,b)=>a-b):[run?+run.raw:null];
+                if(mode==='thermowell'&&!validDN(stemLength)){
+                    issues.push({...witness,reason:'Thermowell stem length must be an explicit positive whole number in millimetres.'});continue;
+                }
+                if(mode==='assembly'){
+                    if(!validDN(quantity)){
+                        issues.push({...witness,reason:'Assembly quantity must be an explicit positive whole number.'});continue;
+                    }
+                    const index=family?db?.assemblies:db?.assembliesAcrossFamilies;
+                    const hits=catalogMismatch?[]:index?.get(assemblyKey(mesc,family,component.raw))||[];
+                    const disposition=catalogMismatch?'catalog-class-revision-mismatch':
+                        db?.schema!=='caps-db/v2'?'approved-catalog-required':hits.length===1?'catalog-linked':
+                        hits.length?'ambiguous-catalog-component':'no-exact-catalog-component';
+                    const selection=hits.length===1?hits[0]:null;
+                    const use={...witness,tableId:chosen.id,mesc,family,component:component.raw,quantity:+quantity.raw,
+                        catalogFamily:selection?.record.family??null,
+                        assemblyTitle:context.raw,disposition,catalogRecords:hits.map(x=>x.index),catalogDn:selection?.record.dn??null,
+                        catalog:db?{authority:db.authority,version:db.version,digest:db.digest}:null};
+                    uses.push(use);
+                    if(selection)candidates.push({...witness,mesc,dn:selection.record.dn,kind:'single',family:selection.record.family,component:component.raw,
+                        branchDn:null,pipeDn:null,variant:null,boltCount:null,boltLength:null,boltDiameter:null,
+                        assemblyDerived:true,assemblyUses:[use],witnesses:{mesc:[token],run:[]}});
+                    continue;
+                }
+                const sizes=mode==='range'?runSizes.filter(n=>n>=+min.raw&&n<=+max.raw).sort((a,b)=>a-b):[mode==='thermowell'?thermowellDN:run?+run.raw:null];
                 if(!sizes.length){issues.push({...witness,reason:'No configured run sizes within this range.'});continue;}
                 for(const dn of sizes)candidates.push({...witness,mesc,dn,kind,family,branchDn:branch?+branch.raw:null,
-                    pipeDn:pipe?+pipe.raw:null,variant:variant?.raw??null,component:component?.raw??null,
+                    pipeDn:pipe?+pipe.raw:null,variant:variant?.raw??null,component:component?.raw??(mode==='thermowell'?context.raw:null),
+                    ...(mode==='thermowell'?{stemLengthMm:+stemLength.raw}:{}),
                     boltCount:boltCount?+boltCount.raw:null,boltLength:boltLength?+boltLength.raw:null,boltDiameter:boltDiameter?.raw??null,witnesses:{mesc:[prefix,token].filter(Boolean),
-                        run:[run,min,max].filter(Boolean),branch:branch?[branch]:[],pipe:pipe?[pipe]:[],variant:variant?[variant]:[],boltCount,boltLength,boltDiameter}});
+                        run:[run,min,max,mode==='thermowell'?context:null].filter(Boolean),branch:branch?[branch]:[],pipe:pipe?[pipe]:[],variant:variant?[variant]:[],boltCount,boltLength,boltDiameter}});
             }
         }
         const counts=new Map();
-        candidates.forEach(x=>{const k=contextKey(x);counts.set(k,(counts.get(k)||0)+1);});
+        candidates.filter(x=>!x.assemblyDerived).forEach(x=>{const k=contextKey(x);counts.set(k,(counts.get(k)||0)+1);});
         const records=candidates.map(candidate=>{
             const matchKey=contextKey(candidate), duplicate=counts.get(matchKey)>1;
             const contextual=db?.schema==='caps-db/v2';
@@ -172,8 +240,11 @@ const CapsExplicit = (() => {
                 const explicit=(value,type,rule,sources,unit)=>({column,status:'mapped',type,value,rule,sources,...(unit?{unit}:{})});
                 const notApplicable=()=>({column,status:'explicit-source-null',value:null,rule:'not applicable for confirmed row layout'});
                 if(column==='MESC number')return explicit(candidate.mesc,'identifier','literal MESC',candidate.witnesses.mesc);
+                if(column==='Size 1 (DN)'&&candidate.assemblyDerived)return {column,status:'mapped',type:'integer',unit:'DN',
+                    value:candidate.dn,rule:'DN of the unique exact approved catalog component, not assembly title DN',
+                    evidence:{...candidate.assemblyUses[0].catalog,records:candidate.assemblyUses[0].catalogRecords}};
                 if(column==='Size 1 (DN)')return candidate.dn===null?notApplicable():explicit(candidate.dn,'integer',
-                    mode==='range'?'configured run series within explicit inclusive bounds':'explicit run or DN header',candidate.witnesses.run,'DN');
+                    mode==='range'?'configured run series within explicit inclusive bounds':mode==='thermowell'?'explicit DN in thermowell title':'explicit run or DN header',candidate.witnesses.run,'DN');
                 if(column==='Size 2 (DN)'&&candidate.kind==='pair')return explicit(candidate.branchDn,'integer','explicit branch DN',candidate.witnesses.branch,'DN');
                 if(column==='Pipe dia (DN)'&&candidate.kind==='bolt')return explicit(candidate.pipeDn,'integer','explicit bolt table pipe DN',candidate.witnesses.pipe,'DN');
                 if(column==='Number of bolts'&&candidate.boltCount!==null)return explicit(candidate.boltCount,'integer','explicit bolt count',[candidate.witnesses.boltCount]);
@@ -198,10 +269,34 @@ const CapsExplicit = (() => {
             return {...preview,fields,disposition:duplicate?'duplicate-source-key':complete?'mapped-preview':'incomplete'};
         });
         return {schema:'caps-explicit-preview/v1',profile:plan.profile,classProfile,wordSha:source.revision,htmlSha:source.htmlSha256,
-            plan,columns,records,issues,exclusions,
+            plan,columns,records:reconcile(records),issues,exclusions,assemblyUses:uses,
             warnings:catalogMismatch?['Catalog class or revision differs from this profile; catalog fields remain unresolved.']:[],
-            unclassifiedTables:source.tables.filter(t=>t.id!==chosen.id).map(({id,part,path})=>({id,part,path})),
+            unclassifiedTables:source.tables.filter(t=>t.id!==chosen.id&&t.id!==plan.contextTableId&&t.id!==plan.stemHeaderTableId).map(({id,part,path})=>({id,part,path})),
             db:db?{digest:db.digest,version:db.version,authority:db.authority}:null};
+    }
+    function reconcile(records){
+        const byKey=new Map(), result=[];
+        for(const row of records){
+            const k=contextKey(row);
+            if(!byKey.has(k))byKey.set(k,[]);
+            byKey.get(k).push({...row});
+        }
+        for(const group of byKey.values()){
+            if(group.length===1){result.push(group[0]);continue;}
+            const direct=group.filter(r=>!r.assemblyDerived), derived=group.filter(r=>r.assemblyDerived);
+            const values=new Map();
+            let compatible=true;
+            for(const row of group)for(const f of row.fields)if(f.status==='mapped'||f.status==='explicit-db-null'||f.status==='explicit-source-null'){
+                if(values.has(f.column)&&values.get(f.column)!==f.value)compatible=false;
+                values.set(f.column,f.value);
+            }
+            if(derived.length&&direct.length<=1&&compatible){
+                // A data-table occurrence takes precedence over an assembly use. The use still remains independently auditable.
+                const first=direct[0]??derived[0];
+                result.push({...first,assemblyUses:derived.flatMap(r=>r.assemblyUses||[])});
+            }else for(const row of group)result.push({...row,disposition:'duplicate-source-key'});
+        }
+        return result;
     }
     function combine(previews) {
         if(!Array.isArray(previews)||previews.length===0)throw Error('Add at least one reviewed matrix.');
@@ -214,14 +309,13 @@ const CapsExplicit = (() => {
             selected.add(part.plan.tableId);
             labels.set(part.plan.tableId,part.plan);
         }
-        const records=previews.flatMap(part=>part.records.map(r=>({...r,tableId:part.plan.tableId})));
-        const seen=new Map();
-        records.forEach(r=>{const k=contextKey(r);seen.set(k,(seen.get(k)||0)+1);});
-        for(const r of records)if(seen.get(contextKey(r))>1)r.disposition='duplicate-source-key';
+        const records=reconcile(previews.flatMap(part=>part.records.map(r=>({...r,tableId:part.plan.tableId}))));
+        const consumed=new Set(previews.flatMap(p=>[p.plan.tableId,p.plan.contextTableId,p.plan.stemHeaderTableId]).filter(Boolean));
         return {...base,plan:{profile:base.profile,matrices:[...labels.values()]},records,
+            assemblyUses:previews.flatMap(part=>part.assemblyUses||[]),
             issues:previews.flatMap(part=>part.issues.map(x=>({...x,tableId:part.plan.tableId}))),
             exclusions:previews.flatMap(part=>part.exclusions.map(x=>({...x,tableId:part.plan.tableId}))),
-            unclassifiedTables:base.unclassifiedTables.filter(x=>!selected.has(x.id))};
+            unclassifiedTables:base.unclassifiedTables.filter(x=>!consumed.has(x.id))};
     }
 
     return {profiles,readSource,readDb,map,combine};

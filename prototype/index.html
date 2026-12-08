@@ -187,7 +187,7 @@
   <form id="caps-map-form">
     <fieldset><legend>Matrix rule</legend>
       <label>CAPS layout <select required name="profile" id="caps-map-profile"><option value="">Choose layout</option><option value="caps-30">30 columns</option><option value="caps-28">28 columns (no Ca in or Rating)</option></select></label>
-      <label>Source layout <select name="sourceMode"><option value="matrix">Single-DN suffix matrix</option><option value="pair">Run and branch DN</option><option value="range">Branch and run range</option><option value="bolt">Bolt set</option></select></label>
+      <label>Source layout <select name="sourceMode"><option value="matrix">Single-DN suffix matrix</option><option value="pair">Run and branch DN</option><option value="range">Branch and run range</option><option value="bolt">Bolt set</option><option value="thermowell">Thermowell lengths</option><option value="assembly">Assembly uses</option></select></label>
       <label>Family for this table <input name="family" size="8"></label>
       <label>Or family column <input name="familyColumn" type="number" min="1" step="1" style="width:5em"></label>
       <label>Component identifier column (optional) <input name="componentColumn" type="number" min="1" step="1" style="width:5em"></label>
@@ -199,7 +199,7 @@
       <label data-mode="matrix" style="display:inline-block">First size column <input name="firstSizeColumn" type="number" min="1" step="1" required style="width:5em"></label>
       <label data-mode="matrix" style="display:inline-block">Last size column <input name="lastSizeColumn" type="number" min="1" step="1" required style="width:5em"></label>
       <label data-mode="matrix" style="display:inline-block">Suffix digit count <input name="suffixWidth" type="number" min="1" step="1" required style="width:5em"></label>
-      <label data-mode="pair range bolt" hidden>Full MESC column <input name="mescColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="pair range bolt thermowell assembly" hidden>Full MESC column <input name="mescColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
       <label data-mode="pair" hidden>Run DN column <input name="runColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
       <label data-mode="pair range" hidden>Branch DN column <input name="branchColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
       <label data-mode="range" hidden>Minimum run DN column <input name="minColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
@@ -210,6 +210,13 @@
       <label data-mode="bolt" hidden>Bolt count column (optional) <input name="boltCountColumn" type="number" min="1" step="1" disabled style="width:5em"></label>
       <label data-mode="bolt" hidden>Metric bolt length column (optional) <input name="boltLengthColumn" type="number" min="1" step="1" disabled style="width:5em"></label>
       <label data-mode="bolt" hidden>Inch bolt diameter column (optional) <input name="boltDiameterColumn" type="number" min="1" step="1" disabled style="width:5em"></label>
+      <label data-mode="thermowell assembly" hidden>Title table <select name="contextTableId" required disabled></select></label>
+      <label data-mode="thermowell assembly" hidden>Title row <input name="contextRow" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="thermowell assembly" hidden>Title cell <input name="contextColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="thermowell" hidden>Length/MESC header table <select name="stemHeaderTableId" required disabled></select></label>
+      <label data-mode="thermowell" hidden>Length/MESC header row <input name="stemHeaderRow" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="thermowell" hidden>Stem length (mm) column <input name="stemLengthColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
+      <label data-mode="assembly" hidden>Use quantity column <input name="useQuantityColumn" type="number" min="1" step="1" required disabled style="width:5em"></label>
       <label>Exact not-applicable marker <input name="marker" type="text" required size="5"></label>
     </fieldset>
     <fieldset><legend>Piping class profile (optional)</legend>

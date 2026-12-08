@@ -46,13 +46,14 @@ const CapsTypedExport = (() => {
                 return x.value;
             });
             if(problems.length)rejected.push({mesc:r.mesc,dn:r.dn,source:r.source,problems});
-            else accepted.push({mesc:r.mesc,dn:r.dn,branchDn:r.branchDn,pipeDn:r.pipeDn,variant:r.variant,family:r.family,cells,fieldEvidence:r.fields});
+            else accepted.push({mesc:r.mesc,dn:r.dn,branchDn:r.branchDn,pipeDn:r.pipeDn,variant:r.variant,family:r.family,cells,fieldEvidence:r.fields,assemblyUses:r.assemblyUses??[]});
         }
+        const uses=preview.assemblyUses??[];
         return {schema:'caps-export-evidence/v1',wordSha:preview.wordSha,htmlSha:preview.htmlSha,db:preview.db,classProfile:preview.classProfile??null,
             policy:{name:spec.name,authority:spec.authority,version:spec.version,digest:await XYInventory.hash(raw),fields:spec.fields},
-            columns:preview.columns,accepted,rejected,issues:preview.issues,explicitExclusions:preview.exclusions,
+            columns:preview.columns,accepted,rejected,assemblyUses:uses,issues:preview.issues,explicitExclusions:preview.exclusions,
             unclassifiedTables:preview.unclassifiedTables,
-            partial:!!(rejected.length||preview.issues.length||preview.unclassifiedTables.length)};
+            partial:!!(uses.some(x=>x.disposition!=='catalog-linked')||rejected.length||preview.issues.length||preview.unclassifiedTables.length)};
     }
     function matrix(run){
         if(!run.accepted.length)throw Error('No rows satisfy the selected export policy; use the exception report.');
