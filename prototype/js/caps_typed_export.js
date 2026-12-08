@@ -31,13 +31,16 @@ const CapsTypedExport = (() => {
         if(typeof raw!=='string'||raw.length>1048576)throw Error('Export profile exceeds the allowed size.');
         const spec=JSON.parse(raw);
         checkPolicy(spec,preview.columns,preview.profile);
+        const provisional=preview.db?.basis==='benchmark-provisional';
+        if(provisional!==(spec.basis==='benchmark-provisional'))
+            throw Error('Use the matching provisional export profile with a benchmark catalog, or use ordinary inputs for an ordinary export.');
         const accepted=[], rejected=[];
         for (const r of preview.records){
             const problems=[];
             if(r.disposition==='duplicate-source-key')problems.push({reason:'Duplicate source key.'});
             const cells=spec.fields.map(f=>{
                 const x=r.fields.find(e=>e.column===f.column);
-                if(x?.status==='explicit-db-null'&&f.allowBlank)return null;
+                if(['explicit-db-null','explicit-source-null'].includes(x?.status)&&f.allowBlank)return null;
                 if(x?.status!=='mapped'||(x.value===''&&!f.allowBlank)||!validScalar(x.value,f.type)||
                     (f.unit!==undefined&&(x.unit??x.evidence?.unit)!==f.unit)){
                     problems.push({column:f.column,reason:'Unresolved value, disallowed blank, type mismatch, or unverified unit.',evidence:x});
@@ -45,14 +48,33 @@ const CapsTypedExport = (() => {
                 }
                 return x.value;
             });
-            if(problems.length)rejected.push({mesc:r.mesc,dn:r.dn,source:r.source,problems});
-            else accepted.push({mesc:r.mesc,dn:r.dn,cells,fieldEvidence:r.fields});
+            if(problems.length)rejected.push({mesc:r.mesc,dn:r.dn,source:r.source,fieldEvidence:r.fields,problems});
+            else accepted.push({mesc:r.mesc,dn:r.dn,branchDn:r.branchDn,pipeDn:r.pipeDn,variant:r.variant,family:r.family,cells,fieldEvidence:r.fields,assemblyUses:r.assemblyUses??[]});
         }
-        return {schema:'caps-export-evidence/v1',wordSha:preview.wordSha,htmlSha:preview.htmlSha,db:preview.db,
+        const uses=preview.assemblyUses??[];
+        return {schema:'caps-export-evidence/v1',wordSha:preview.wordSha,htmlSha:preview.htmlSha,db:preview.db,classProfile:preview.classProfile??null,
             policy:{name:spec.name,authority:spec.authority,version:spec.version,digest:await XYInventory.hash(raw),fields:spec.fields},
-            columns:preview.columns,accepted,rejected,issues:preview.issues,explicitExclusions:preview.exclusions,
+            columns:preview.columns,accepted,rejected,assemblyUses:uses,issues:preview.issues,explicitExclusions:preview.exclusions,
             unclassifiedTables:preview.unclassifiedTables,
-            partial:!!(rejected.length||preview.issues.length||preview.unclassifiedTables.length)};
+            provisional,partial:!!(provisional||uses.some(x=>x.disposition!=='catalog-linked')||rejected.length||preview.issues.length||preview.unclassifiedTables.length)};
+    }
+    function wordTransferEvidence(run) {
+        const serialized=Object.values(run.outputs||{}).some(x=>x.rows===run.accepted.length&&x.rows>0&&
+            /^[0-9a-f]{64}$/.test(x.digest??''));
+        const transferSources=rows=>rows.flatMap(row=>(row.fieldEvidence||[]).flatMap(field=>{
+            if(field.status!=='mapped'||field.value==null||field.value==='')return [];
+            const sources=field.sources||[];
+            // Range limits and titles can explain a value without being exported as that value.
+            if(field.rule==='configured run series within explicit inclusive bounds')return [];
+            if(field.column==='MESC number')
+                return sources.map(x=>x.raw).join('')===field.value?sources:[];
+            return sources.filter(x=>typeof x.raw==='string'&&(typeof field.value==='number'
+                ? /^\d+(?:\.\d+)?$/.test(x.raw)&&Number(x.raw)===field.value
+                : x.raw===field.value));
+        }));
+        return {wordSha:run.wordSha,htmlSha:run.htmlSha,
+            exported:serialized?transferSources(run.accepted):[],
+            notExported:transferSources(run.rejected)};
     }
     function matrix(run){
         if(!run.accepted.length)throw Error('No rows satisfy the selected export policy; use the exception report.');
@@ -93,5 +115,5 @@ const CapsTypedExport = (() => {
             }).join('')+'</row>').join('')+'</sheetData></worksheet>');
         return zip.generateAsync({type:'uint8array',compression:'DEFLATE'});
     }
-    return {prepare,csv,xlsx};
+    return {prepare,csv,xlsx,wordTransferEvidence};
 })();

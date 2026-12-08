@@ -5,10 +5,15 @@
     $('caps-explicit-panel').append(panel);
     const message=$('caps-typed-state'), policy=$('caps-typed-policy');
     const buttons=['caps-typed-csv','caps-typed-xlsx','caps-typed-audit'].map($);
+    const wordButton=$('caps-typed-word-review');
     let pending=null, generation=0;
+    const matchingWord=run=>{
+        const word=WordPreservationUI.get();
+        return word&&run&&word.report.revision===run.evidence.wordSha&&word.report.htmlSha256===run.evidence.htmlSha?word:null;
+    };
     const remove=()=>{
         pending=null;generation++;
-        buttons.forEach(b=>b.disabled=true);
+        buttons.forEach(b=>b.disabled=true);wordButton.disabled=true;
         message.textContent='Run explicit mapping, then apply the current export profile.';
     };
     policy.onchange=remove;
@@ -21,9 +26,10 @@
             if(file.size>1048576)throw Error('Export profile exceeds the allowed size.');
             const evidence=await CapsTypedExport.prepare(preview,await file.text());
             if(attempt!==generation||preview!==CapsMappingUI.get())return;
-            pending={preview,evidence};
+            pending={preview,evidence};wordButton.disabled=!matchingWord(pending);
             message.textContent=evidence.accepted.length+' rows exportable · '+evidence.rejected.length+' rejected · '+
                 evidence.issues.length+' source issues · '+evidence.unclassifiedTables.length+' unmapped tables. '+
+                (evidence.provisional?'Provisional benchmark output, not approved for production. ':'')+
                 (evidence.partial?'Partial output, not a complete conversion.':'Selected scope accounted for.');
             buttons[0].disabled=buttons[1].disabled=!evidence.accepted.length;
             buttons[2].disabled=false;
@@ -36,7 +42,7 @@
     async function write(format){
         const run=pending;
         if(!run||run.preview!==CapsMappingUI.get()){remove();return;}
-        const stem=run.evidence.partial?'CAPS_PARTIAL':'CAPS';
+        const stem=run.evidence.provisional?(run.evidence.partial?'CAPS_PROVISIONAL_PARTIAL':'CAPS_PROVISIONAL'):(run.evidence.partial?'CAPS_PARTIAL':'CAPS');
         try {
             const file=format==='xlsx'?await CapsTypedExport.xlsx(run.evidence):CapsTypedExport.csv(run.evidence);
             const bytes=typeof file==='string'?new TextEncoder().encode(file):file;
@@ -47,6 +53,25 @@
             run.evidence.outputs={...run.evidence.outputs,[format]:{file:name,digest,rows:run.evidence.accepted.length}};
         }catch(error){if(run===pending)message.textContent=error.message;}
     }
+    wordButton.onclick=async()=>{
+        const run=pending, word=matchingWord(run);
+        if(!word||run.preview!==CapsMappingUI.get()){wordButton.disabled=true;return;}
+        const outputs=run.evidence.outputs;
+        wordButton.disabled=true;
+        try {
+            const result=await word.converted.capsHighlighted(CapsTypedExport.wordTransferEvidence(run.evidence),word.report);
+            if(run!==pending||word!==matchingWord(run)||run.preview!==CapsMappingUI.get())return;
+            if(run.evidence.outputs!==outputs){
+                message.textContent='An export changed while the review was being made. Download the Word review again.';return;
+            }
+            download(word.name+(run.evidence.provisional?'-provisional':'')+'-CAPS-transfer-review.docx',
+                result.bytes,'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+            message.textContent='Word review: '+result.counts.green+' green and '+result.counts.yellow+' yellow text runs.'+
+                (run.evidence.provisional?' CAPS export is provisional.':'')+
+                (!outputs?' Download CSV or XLSX first to mark exported values green.':'');
+        }catch(error){if(run===pending)message.textContent=error.message;}
+        finally{if(run===pending)wordButton.disabled=!matchingWord(run);}
+    };
     buttons[0].onclick=()=>write('csv');
     buttons[1].onclick=()=>write('xlsx');
     buttons[2].onclick=()=>{

@@ -1,3 +1,12 @@
+function capsThermowellDN(title) {
+    if (typeof title!=='string'||!/\bthermo\s*well\b/i.test(title)) return null;
+    const marks=[...title.matchAll(/\bDN\s*([0-9]+)\b/gi)];
+    if(marks.length!==1)return null;
+    const mark=marks[0], dn=Number(mark[1]), tail=title.slice(mark.index+mark[0].length);
+    if(!Number.isSafeInteger(dn)||dn<1||/^(?:\s*[-\u2013\u2014/]\s*|\s+(?:to|and)\s+|\.)\d/i.test(tail))return null;
+    return dn;
+}
+
 /* Derived vendor engine: supplied CAPS v2.3, caps_app.html SHA a60d15f59c8df5db262754b8db0fc8b98e2af8c38f61c7bdf08a7dbca690bd21.
  * Deliberate adaptations: unknown metadata defaults instead of private R5 defaults;
  * no embedded private reference records/tie ranks; inspect every thermowell body row
@@ -546,26 +555,26 @@ const XYCapsEngine = (() => {
 
       // Engine 5: Thermowells (G_TW)
       tables.filter(t => t.archetype === 'G_TW').forEach(t => {
-        const twInfo = compCatalog['TWNS'] || compCatalog['TWND'] || {};
-        const twMatCode = twInfo.mat_code || 'F55';
-        const twClassMatDesc = twInfo.class_mat_desc || 'ASTM A182-F55';
+        const titles=t.thead_rows.flat().filter(x=>/\bthermo\s*well\b/i.test(x));
+        const title=titles.length===1?titles[0]:'';
+        const dn=capsThermowellDN(title);
 
         for (let i = 0; i < t.tbody_rows.length; i++) {
           const row = t.tbody_rows[i];
-          if (row.length >= 2 && /^\d+$/.test(row[0].trim()) && /^\d+$/.test(row[1].trim())) {
+          if (row.length >= 2 && /^\d+$/.test(row[0].trim()) && /^\d{10}$/.test(row[1].trim()) && Number(row[0].trim())>0) {
             const l = parseInt(row[0].trim());
-            const mesc = parseInt(row[1].trim());
+            const mesc = row[1].trim();
 
             rawRecords.push({
-              '__source': {section_id:t.id, region:'tbody', row:i, column:1, rule_id:'THERMOWELL_FIXED_DN50/v1'},
-              'Short name': 'TWNS',
+              '__source': {section_id:t.id, region:'tbody', row:i, column:1, rule_id:'THERMOWELL_SOURCE_DN_OR_UNRESOLVED/v2',title,stem_length_mm:l},
+              'Short name': null,
               'Short name bolts': null,
-              'Appl code': APPL_DEFAULTS['LI'] || 'KS01',
-              'Comp Description': `Thermowell flgd DN 50 L=${l} mm`,
+              'Appl code': null,
+              'Comp Description': 'Thermowell'+(dn===null?'':' DN '+dn)+' L='+l+' mm',
               'Comp Description bolts': null,
               'Comp Group': 'LI',
-              'Size 1 (DN)': 50,
-              'Size 1 (NPS)': DN_TO_NPS['50'] || null,
+              'Size 1 (DN)': dn,
+              'Size 1 (NPS)': dn===null?null:DN_TO_NPS[String(dn)]??null,
               'Size 2 (DN)': null,
               'Size 2 (NPS)': null,
               'Wlth 1 (Schedule / mm)': null,
@@ -579,8 +588,8 @@ const XYCapsEngine = (() => {
               'Bolt length (in)': null,
               'Number of bolts': null,
               'MESC number': mesc,
-              'Mat. code': twMatCode,
-              'Class Material description': twClassMatDesc,
+              'Mat. code': null,
+              'Class Material description': null,
             });
           }
         }

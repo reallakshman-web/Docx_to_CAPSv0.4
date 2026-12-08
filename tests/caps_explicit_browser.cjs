@@ -106,11 +106,40 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
   await p.locator('#caps-typed-policy').setInputFiles({name:'fixture-policy.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(profile))});
   await p.locator('#caps-typed-prepare').click();
   await p.waitForFunction(()=>!document.getElementById('caps-typed-csv').disabled);
+  const transferButton=p.locator('#caps-typed-word-review');
+  async function reviewColors(){
+   const wait=p.waitForEvent('download');await transferButton.click();const d=await wait;
+   const bytes=fs.readFileSync(await d.path());
+   return p.evaluate(async({source,out})=>{
+    const z=async b=>JSZip.loadAsync(b,{base64:true});
+    const sourceDoc=await z(source), reviewDoc=await z(out);
+    const original=await sourceDoc.file('word/document.xml').async('string');
+    const xml=await reviewDoc.file('word/document.xml').async('string');
+    const parse=s=>new DOMParser().parseFromString(s,'text/xml');
+    const visible=s=>[...parse(s).getElementsByTagNameNS(XYInventory.W,'t')].map(x=>x.textContent);
+    const colors=[...parse(xml).getElementsByTagNameNS(XYInventory.W,'r')].flatMap(r=>{
+      const t=r.getElementsByTagNameNS(XYInventory.W,'t')[0];
+      return t?[[t.textContent,r.getElementsByTagNameNS(XYInventory.W,'highlight')[0]?.getAttributeNS(XYInventory.W,'val')??null]]:[];
+    });
+    return {colors,sameText:JSON.stringify(visible(original))===JSON.stringify(visible(xml))};
+   },{source:fixture,out:bytes.toString('base64')});
+  }
+  const beforeExport=await reviewColors();
+  check('prepared preview cannot paint a Word run green',beforeExport.sameText&&
+    !beforeExport.colors.some(([,color])=>color==='green')&&beforeExport.colors.some(([t,c])=>t==='031'&&c==='yellow'));
   const files={};
   for(const format of ['csv','xlsx','audit']){
    const request=p.waitForEvent('download');await p.locator('#caps-typed-'+format).click();
    const file=await request;files[format]={name:file.suggestedFilename(),data:fs.readFileSync(await file.path())};
   }
+  const afterExport=await reviewColors();
+  const greens=afterExport.colors.filter(([,c])=>c==='green').map(([t])=>t).sort();
+  check('review marks only exported split MESC and matching DN green, without modifying text',
+    afterExport.sameText&&assert.deepEqual(greens,['0123456','031','25'])===undefined);
+  check('rejected duplicate and skipped cells remain yellow while empty content stays unmarked',
+    afterExport.colors.filter(([t])=>t==='071').every(([,c])=>c==='yellow')&&
+    afterExport.colors.filter(([t])=>t==='-').every(([,c])=>c==='yellow')&&
+    afterExport.colors.some(([t,c])=>t===''&&c===null));
   const proof=JSON.parse(files.audit.data);
   const expectedDigest=require('node:crypto').createHash;
   check('typed export keeps one proven row and explicitly reports two rejected rows',
@@ -136,7 +165,7 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
   if(process.env.WORD_PRESERVATION_OUTPUT) for(const {name,data} of Object.values(files))
    fs.writeFileSync(path.join(process.env.WORD_PRESERVATION_OUTPUT,name),data);
   await p.locator('#caps-map-profile').selectOption('caps-28');
-  check('changing mapping disables previous typed output',await p.locator('#caps-typed-xlsx').isDisabled());
+  check('changing mapping disables previous typed output and Word transfer review',await p.locator('#caps-typed-xlsx').isDisabled()&&await transferButton.isDisabled());
 
   if(process.env.WORD_PRESERVATION_NATIVE){
    await p.locator('#caps-map-db').setInputFiles([]);
@@ -178,6 +207,245 @@ const check=(label,pass)=>{assert.ok(pass,label);checks.push(label);};
    if(process.env.WORD_PRESERVATION_OUTPUT)fs.writeFileSync(path.join(process.env.WORD_PRESERVATION_OUTPUT,'native-five-matrices.json'),
       JSON.stringify(expanded.map(x=>({table:x.plan.tableId,records:x.records.map(r=>({mesc:r.mesc,dn:r.dn})),issues:x.issues.length,excluded:x.exclusions.length}))));
   }
+
+  // Actual entry point: Word conversion -> CAPS form -> downloadable evidence.
+  await p.locator('#caps-map-db').setInputFiles([]);
+  const contextual=await p.evaluate(async()=>{
+   const zip=new JSZip(), cell=t=>'<w:tc><w:p><w:r><w:t>'+t+'</w:t></w:r></w:p></w:tc>';
+   const row=x=>'<w:tr>'+x.map(cell).join('')+'</w:tr>', table=(rows)=>'<w:tbl>'+rows.map(row).join('')+'</w:tbl>';
+   zip.file('word/document.xml','<w:document xmlns:w="'+XYInventory.W+'"><w:body>'+
+     table([['0123456031','25','15','RED'],['0123456031','25','20','RED']])+
+     table([['1234567891','15','25','50','BRANCH'],['-','20','25','50','BRANCH']])+
+     table([['1234567892','25','COATED','4','60','1/2'],['1234567892','25','STANDARD','4','60','1/2']])+
+     table([['Separate bolt variant','']])+
+     table([['1234567893','25','8','75','5/8']])+
+     table([['Run','Branch','RED A','RED B','RED C'],['25','15','0123456041','0123456041','-'],['25','20','-','-','-']])+
+     '</w:body></w:document>');
+   return zip.generateAsync({type:'base64'});
+  });
+  await p.locator('#fileInput').setInputFiles({name:'context.docx',mimeType:'application/octet-stream',buffer:Buffer.from(contextual,'base64')});
+  await p.locator('#xy-tab-diffhtml').click();
+  await p.locator('#word-preserve-run').click();
+  await p.waitForFunction(()=>!document.getElementById('word-preserve-html').disabled);
+  await p.locator('#xy-tab-caps').click();await p.locator('#caps-map-use-current').click();
+  await p.waitForFunction(()=>document.getElementById('caps-map-table').options.length===7);
+  const fill=(k,v)=>p.locator('#caps-map-form [name="'+k+'"]').fill(String(v));
+  const profileData={schema:'caps-class/v1',layout:'caps-30',classId:'TEST',revision:'M',
+    authority:'Fixture designer',version:'1',caMm:'0',rating:'150',caInPlaces:null};
+  async function profileImport(profile){
+   await p.locator('#caps-class-import').setInputFiles({name:'caps-profile.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(profile))});
+   await p.waitForFunction(v=>document.getElementById('caps-map-form').elements.classVersion.value===v,profile.version);
+  }
+  await profileImport(profileData);
+  check('profile upload exposes one allowance and one rating in editable textboxes',
+    await p.locator('[name=classCa]').inputValue()==='0'&&await p.locator('[name=classRevision]').inputValue()==='M'&&
+    await p.locator('[name=ratingValue]').inputValue()==='150'&&await p.locator('[name=ratingValue]').count()===1);
+  const download=p.waitForEvent('download');await p.locator('#caps-class-download').click();
+  check('downloaded class profile preserves explicit zero and literal rating input',
+    assert.deepEqual(JSON.parse(fs.readFileSync(await(await download).path(),'utf8')),profileData)===undefined);
+  async function configureRows(index,mode,inputs){
+   await p.locator('#caps-map-table').selectOption({index});
+   await p.locator('[name=sourceMode]').selectOption(mode);
+   for(const [k,v] of Object.entries({firstRow:1,lastRow:2,mescColumn:1,marker:'-',...inputs}))await fill(k,v);
+  }
+  const field=(r,c)=>r.fields.find(f=>f.column===c);
+  const keyTuple=r=>[r.mesc,r.dn,r.branchDn,r.pipeDn,r.variant];
+  await configureRows(1,'pair',{family:'RF',runColumn:2,branchColumn:3,componentColumn:4});
+  v=await preview();
+  check('same MESC and same run DN retain distinct branch records',
+    assert.deepEqual(v.records.map(keyTuple),[['0123456031',25,15,null,null],['0123456031',25,20,null,null]])===undefined&&
+    v.records.every(r=>r.disposition!=='duplicate-source-key'&&field(r,'Size 2 (DN)').sources[0].raw===String(r.branchDn)));
+  check('class zero is mapped, and rating does not originate from a material or pressure field',
+    v.records.every(r=>field(r,'Ca (mm)').value===0&&field(r,'Ca (in)').value===0&&field(r,'Rating').value===150&&
+    field(r,'Mat. code').status==='unmapped'));
+  await p.locator('#caps-map-add').click();
+  await configureRows(2,'range',{family:'RF',branchColumn:2,minColumn:3,maxColumn:4,componentColumn:5,runSizes:'20, 25, 40, 50, 65'});
+  v=await preview();
+  check('range uses only explicit in-bound sizes; marker remains an exclusion',
+   assert.deepEqual(v.records.map(r=>r.dn),[25,40,50])===undefined&&v.exclusions.length===1&&v.issues.length===0);
+  check('range rows all inherit one piping-class allowance and rating',
+   v.records.every(r=>field(r,'Ca (mm)').value===0&&field(r,'Ca (in)').value===0&&field(r,'Rating').value===150));
+  await p.locator('#caps-map-add').click();
+  await configureRows(3,'bolt',{family:'OT',componentColumn:'',pipeColumn:2,variantColumn:3,boltCountColumn:4,boltLengthColumn:5,boltDiameterColumn:6});
+  v=await preview();
+  check('bolt variant, sizes and source values stay separate',v.records.length===2&&v.records.every(r=>
+    r.dn===null&&r.disposition!=='duplicate-source-key'&&field(r,'Size 1 (DN)').status==='explicit-source-null'&&
+    field(r,'Pipe dia (DN)').value===25&&field(r,'Number of bolts').value===4&&field(r,'Bolt length (mm)').value===60&&field(r,'Bolt dia (in)').value==='1/2'));
+  await p.locator('#caps-map-add').click();await p.locator('#caps-map-combine').click();
+  check('combining different layouts retains all contextual occurrences',await p.evaluate(()=>CapsMappingUI.get()?.records.length===7));
+  await fill('classCa','');
+  check('changing class settings clears saved previews and invalidates exports',await p.locator('#caps-map-combine').isDisabled()&&await p.locator('#caps-map-evidence').isDisabled());
+  const cat=async(rows,revision='M')=>{
+   await p.locator('#caps-map-db').setInputFiles({name:'catalog.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({
+    schema:'caps-db/v2',classId:'TEST',revision,authority:'Fixture catalog',version:'1',rows
+   }))});
+   await p.waitForFunction(()=>document.querySelector('[data-caps-column="Mat. code"]'));
+   await p.locator('[data-caps-column="Mat. code"]').selectOption('Material');
+  };
+  const bolt=(variant,Material)=>({kind:'bolt',family:'OT',mesc:'1234567892',pipeDn:25,variant,values:{Material}});
+  await profileImport({...profileData,version:'2',caMm:'3',caInPlaces:2,rating:null});
+  await cat([bolt('COATED','A'),bolt('STANDARD','B')]);
+  v=await preview();
+  check('exact catalog lookup distinguishes coating variants and does not assume a rating',
+   assert.deepEqual(v.records.map(r=>field(r,'Mat. code').value),['A','B'])===undefined&&
+   v.records.every(r=>field(r,'Rating').status==='profile-value-unresolved'&&
+     field(r,'Ca (mm)').value===3&&field(r,'Ca (in)').value===0.12));
+  await cat([bolt('COATED','A'),bolt('COATED','C')]);
+  v=await preview();
+  check('duplicate contextual catalog and missing variant never auto-select',
+   assert.deepEqual(v.records.map(r=>field(r,'Mat. code').status),['ambiguous-db-key','no-db-match'])===undefined);
+  await cat([bolt('STANDARD','B')],'K');
+  v=await preview();
+  check('a catalog for a different revision cannot contribute values; source evidence stays usable',
+    v.warnings.length===1&&v.records.every(r=>field(r,'Mat. code').status==='catalog-class-revision-mismatch'&&
+      field(r,'Pipe dia (DN)').value===25));
+  check('blank allowance and nonexact unrounded inches stay unresolved; 28 columns omit inches and rating',await p.evaluate(profile=>{
+    const blank={...profile,caMm:null}, unrounded={...profile,caMm:'3',caInPlaces:null};
+    return CapsClassProfile.resolve(blank,{},'Ca (mm)').status==='profile-value-unresolved'&&
+      CapsClassProfile.resolve(unrounded,{},'Ca (in)').status==='profile-precision-required'&&
+      !CapsExplicit.profiles['caps-28'].some(c=>c==='Ca (in)'||c==='Rating');
+  },profileData));
+  const onlyChanged=await p.evaluate(async plan=>{
+    const {converted,report}=WordPreservationUI.get();
+    const source=await CapsExplicit.readSource(converted.html,report);
+    const base={profile:'caps-30',firstRow:1,lastRow:2,marker:'-',mescColumn:1,kind:'pair',mode:'pair',
+       tableId:source.tables[0].id,runColumn:2,branchColumn:3,componentColumn:4,family:'RF'};
+    const a=CapsExplicit.map(source,{...base,classProfile:plan});
+    const b=CapsExplicit.map(source,{...base,classProfile:{...plan,caMm:'2.54'}});
+    return a.records.every((r,i)=>JSON.stringify(r.fields.filter((f,j)=>f.value!==b.records[i].fields[j].value).map(f=>f.column))===
+        JSON.stringify(['Ca (mm)','Ca (in)']));
+  },profileData);
+  check('editing only allowance changes exactly the two allowance columns for each row',onlyChanged);
+
+  await p.locator('#caps-map-db').setInputFiles([]);
+  await p.locator('[name=variantSource]').selectOption('heading');
+  await configureRows(5,'bolt',{family:'OT',componentColumn:'',lastRow:1,pipeColumn:2,boltCountColumn:3,boltLengthColumn:4,boltDiameterColumn:5,contextRow:1,contextColumn:1});
+  await p.locator('[name=contextTableId]').selectOption({index:4});
+  v=await preview();
+  check('bolt heading mode disables the data variant column and keeps exact heading provenance',
+    await p.locator('[name=variantColumn]').isDisabled()&&v.records.length===1&&
+    v.records[0].variant==='Separate bolt variant'&&
+    v.records[0].source.some(x=>x.raw==='Separate bolt variant'&&x.part==='word/document.xml')&&
+    field(v.records[0],'Number of bolts').value===8&&field(v.records[0],'Bolt length (mm)').value===75);
+  await p.locator('[name=contextTableId]').selectOption({index:6});
+  await p.getByRole('button',{name:'Preview explicit mapping'}).click();
+  check('a heading after the data is refused',/earlier title/.test(await p.locator('#caps-map-status').textContent())&&
+    await p.locator('#caps-map-evidence').isDisabled());
+  await p.locator('[name=variantSource]').selectOption('column');
+  check('switching back restores row-variant input and disables heading input',
+    await p.locator('[name=variantColumn]').isEnabled()&&await p.locator('[name=contextTableId]').isDisabled());
+  await configureRows(6,'pair',{family:'RF',firstRow:2,lastRow:3,mescColumn:3,runColumn:1,branchColumn:2,componentHeaderRow:1,componentColumn:''});
+  v=await preview();
+  check('selected MESC column header is explicit component evidence',
+    v.records[0].component==='RED A'&&v.records[0].source.some(x=>x.raw==='RED A'));
+  await p.locator('#caps-map-add').click();
+  await fill('mescColumn',4);
+  await preview();await p.locator('#caps-map-add').click();
+  await fill('firstRow',3);
+  await preview();await p.locator('#caps-map-add').click();
+  check('selection overlap is refused even if the shared cell only has a not-applicable marker',
+    /overlap/.test(await p.locator('#caps-map-status').textContent())&&/^2 /.test(await p.locator('#caps-map-saved').textContent()));
+  await p.locator('#caps-map-combine').click();
+  v=await p.evaluate(()=>CapsMappingUI.get());
+  check('UI combines two distinct columns from one physical table without collapsing matching MESCs with distinct component headers',
+    v.selections.length===2&&v.records.length===2&&v.exclusions.length===2&&
+    v.records.every(r=>r.disposition!=='duplicate-source-key')&&
+    assert.deepEqual(v.records.map(r=>r.component),['RED A','RED B'])===undefined);
+  check('core rejects partial overlap and allows non-overlapping row slices sharing a column',await p.evaluate(async()=>{
+    const {converted,report}=WordPreservationUI.get(), src=await CapsExplicit.readSource(converted.html,report);
+    const base={tableId:src.tables[5].id,profile:'caps-30',mode:'pair',firstRow:2,lastRow:3,runColumn:1,branchColumn:2,mescColumn:3,componentHeaderRow:1,marker:'-'};
+    const make=x=>CapsExplicit.map(src,{...base,...x});
+    let blocked=false;
+    try{CapsExplicit.combine([make(),make({firstRow:3})]);}catch(e){blocked=/overlap/.test(e.message);}
+    return blocked&&CapsExplicit.combine([make({lastRow:2}),make({firstRow:3})]).records.length===1;
+  }));
+
+  // Structured Word can store title, headings and data as independent physical tables.
+  await p.locator('#caps-map-db').setInputFiles([]);
+  const roleDoc=await p.evaluate(async()=>{
+   const z=new JSZip(),cell=t=>'<w:tc><w:p><w:r><w:t>'+t+'</w:t></w:r></w:p></w:tc>';
+   const tbl=(...rows)=>'<w:tbl>'+rows.map(r=>'<w:tr>'+r.map(cell).join('')+'</w:tr>').join('')+'</w:tbl>';
+   z.file('word/document.xml','<w:document xmlns:w="'+XYInventory.W+'"><w:body>'+
+    tbl(['Thermowell DN 40',''])+tbl(['Length (mm)','MESC number'])+
+    tbl(['230','0123450071'],['255','0123450072'],['','0123450073'])+
+    tbl(['Assembly DN 25',''])+tbl(['Lap joint flange','2','0123450074'])+
+    tbl(['Assembly DN 50',''])+tbl(['Lap joint flange','1','0123450074'])+
+    tbl(['Other thermowell DN 40-50',''])+'</w:body></w:document>');
+   return z.generateAsync({type:'base64'});
+  });
+  await p.locator('#fileInput').setInputFiles({name:'roles.docx',mimeType:'application/octet-stream',buffer:Buffer.from(roleDoc,'base64')});
+  await p.locator('#xy-tab-diffhtml').click();await p.locator('#word-preserve-run').click();
+  await p.waitForFunction(()=>!document.getElementById('word-preserve-html').disabled);
+  await p.locator('#xy-tab-caps').click();await p.locator('#caps-map-use-current').click();
+  await p.waitForFunction(()=>document.getElementById('caps-map-table').options.length===9);
+  await profileImport({...profileData,version:'3'});
+  const contextByIndex=n=>p.locator('[name=contextTableId]').selectOption({index:n});
+  await configureRows(3,'thermowell',{family:'LI',mescColumn:2,lastRow:3,componentColumn:'',contextRow:1,contextColumn:1,stemLengthColumn:1,stemHeaderRow:1});
+  await contextByIndex(1);await p.locator('[name=stemHeaderTableId]').selectOption({index:2});
+  v=await preview();
+  check('thermowell retains its explicit 40 DN, literal MESC, length and title/header evidence',
+    v.records.length===2&&v.issues.length===1&&v.records[0].mesc==='0123450071'&&
+    v.records[0].stemLengthMm===230&&v.records[1].stemLengthMm===255&&v.records.every(r=>
+      field(r,'Size 1 (DN)').value===40&&field(r,'Size 1 (DN)').sources[0].raw==='Thermowell DN 40'&&
+      r.source.some(x=>x.raw==='Length (mm)')&&field(r,'Mat. code').status==='unmapped'));
+  check('a range, decimal nominal size or missing DN is not accepted as a single thermowell DN',await p.evaluate(()=>
+    ['Thermowell DN 40-50','Thermowell DN 40.5','Thermowell','Thermowell DN 40 and 50'].every(t=>capsThermowellDN(t)===null)));
+  check('legacy adapter never assumes 50 or supplied-looking material for a thermowell',await p.evaluate(()=>{
+    const html=t=>'<table><thead><tr><th>'+t+'</th><th>MESC number</th></tr></thead><tbody><tr><td>255</td><td>0123450072</td></tr></tbody></table>';
+    const run=t=>XYCapsEngine.transform(XYCapsAdapter.adapt(html(t)).html,{}).records[0];
+    const a=run('Thermowell DN 40'),b=run('Thermowell');
+    return a['Size 1 (DN)']===40&&b['Size 1 (DN)']===null&&a['MESC number']==='0123450072'&&a['Mat. code']==='';
+  }));
+  await configureRows(5,'assembly',{family:'FL',lastRow:1,mescColumn:3,componentColumn:1,useQuantityColumn:2,contextRow:1,contextColumn:1});
+  await contextByIndex(4);v=await preview();
+  check('unmatched lap-flange remains a quantity-bearing assembly use, not an invented CAPS record',
+    v.records.length===0&&v.assemblyUses.length===1&&v.assemblyUses[0].quantity===2&&
+    v.assemblyUses[0].disposition==='approved-catalog-required');
+  const joint=(dn,Material='EXAMPLE')=>({kind:'single',family:'FL',mesc:'0123450074',dn,component:'Lap joint flange',values:{Material}});
+  await cat([joint(80)]);v=await preview();
+  check('assembly uses the exact class catalog DN, not title DN, and no bolt quantity is invented',
+    v.records.length===1&&v.assemblyUses[0].assemblyTitle==='Assembly DN 25'&&
+    field(v.records[0],'Size 1 (DN)').value===80&&field(v.records[0],'Number of bolts').status==='unmapped'&&
+    field(v.records[0],'Mat. code').value==='EXAMPLE');
+  await p.locator('#caps-map-add').click();
+  await configureRows(7,'assembly',{family:'FL',lastRow:1,mescColumn:3,componentColumn:1,useQuantityColumn:2,contextRow:1,contextColumn:1});
+  await contextByIndex(6);await preview();await p.locator('#caps-map-add').click();await p.locator('#caps-map-combine').click();
+  const uses=await p.evaluate(()=>CapsMappingUI.get());
+  check('two separate assembly uses remain auditable, with one exact catalog record',
+    uses.records.length===1&&uses.records[0].assemblyUses.length===2&&uses.assemblyUses.length===2&&
+    assert.deepEqual(uses.assemblyUses.map(x=>x.quantity),[2,1])===undefined);
+  await fill('family','');v=await preview();
+  check('a mixed assembly needs no family guess when its exact catalog occurrence is unique',
+    v.records.length===1&&v.assemblyUses[0].family===null&&v.assemblyUses[0].catalogFamily==='FL');
+  await cat([joint(80),{...joint(80),family:'OTHER'}]);v=await preview();
+  check('same identifier and description across different catalog families stays ambiguous',
+    v.records.length===0&&v.assemblyUses[0].disposition==='ambiguous-catalog-component');
+  await fill('family','FL');
+  await cat([joint(80),joint(100)]);v=await preview();
+  check('two exact description candidates with different DNs stay ambiguous',v.records.length===0&&
+    v.assemblyUses[0].disposition==='ambiguous-catalog-component'&&v.assemblyUses[0].catalogRecords.length===2);
+  const provisional=await p.evaluate(async()=>{
+    const {converted,report}=WordPreservationUI.get(), src=await CapsExplicit.readSource(converted.html,report);
+    const base={profile:'caps-30',firstRow:1,lastRow:2,marker:'-',mode:'thermowell',family:'LI',mescColumn:2,stemLengthColumn:1,
+      tableId:src.tables[2].id,contextTableId:src.tables[0].id,contextRow:1,contextColumn:1,
+      stemHeaderTableId:src.tables[1].id,stemHeaderRow:1,
+      classProfile:{schema:'caps-class/v1',layout:'caps-30',classId:'TEST',revision:'M',authority:'Fixture',version:'1',caMm:'0',rating:'150',caInPlaces:null},
+      dbBindings:{'Short name':'code'}};
+    const spec={schema:'caps-db/v2',basis:'benchmark-provisional',sourceSha:src.revision,referenceSha:'b'.repeat(64),referenceRevision:'L',
+      classId:'TEST',revision:'M',authority:'Benchmark fixture',version:'1',
+      rows:[{mesc:'0123450071',family:'LI',kind:'single',dn:40,component:'Thermowell DN 40',referenceRow:17,values:{code:'TEST-CODE'}}]};
+    const db=await CapsExplicit.readDb(JSON.stringify(spec)), ok=CapsExplicit.map(src,base,db);
+    const wrong=CapsExplicit.map(src,base,await CapsExplicit.readDb(JSON.stringify({...spec,sourceSha:'a'.repeat(64)})));
+    const f=r=>r.records[0].fields.find(x=>x.column==='Short name');
+    const policy={schema:'caps-export/v1',profile:'caps-30',name:'Fixture',authority:'Fixture',version:'1',fields:ok.columns.map(column=>({column,
+      type:column==='MESC number'?'identifier':column==='Size 1 (DN)'?'integer':'text',allowBlank:true,...(column==='Size 1 (DN)'?{unit:'DN'}:{})}))};
+    let refused=false;
+    try{await CapsTypedExport.prepare(ok,JSON.stringify(policy));}catch(e){refused=/matching provisional/.test(e.message);}
+    const run=await CapsTypedExport.prepare(ok,JSON.stringify({...policy,basis:'benchmark-provisional'}));
+    return [f(ok).value,f(ok).evidence.referenceRows[0],f(wrong).status,refused,run.provisional,run.partial,db.assemblies.size];
+  });
+  check('provisional catalog binds the exact source and workbook row, does not resolve assemblies, and needs the provisional policy',
+    assert.deepEqual(provisional,['TEST-CODE',17,'benchmark-source-mismatch',true,true,true,0])===undefined);
   check('no uncaught browser errors',!errors.length);
   console.log(JSON.stringify({checks,total:checks.length}));
  }finally{await browser.close();}
