@@ -22,6 +22,9 @@ jobs:
       - run: node tests/xy_caps_export_test.cjs
       - run: python -m unittest discover -s tests -p test_pages_bundle.py
       - run: python scripts/build_pages.py --output .pages-site
+      - run: node tests/word_preservation_browser.cjs
+        env:
+          XY_SITE_ROOT: .pages-site
       - run: node tests/xy_integration_browser.cjs
         env:
           XY_SITE_ROOT: .pages-site
