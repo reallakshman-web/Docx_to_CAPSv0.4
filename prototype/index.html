@@ -156,5 +156,25 @@
   <script src="js/xy_caps_ui.js"></script>
   <script src="js/xy_integration.js"></script>
 
+<template id="word-preserve-template">
+    <details id="word-preserve-panel" class="xy-panel" style="margin:1rem">
+        <summary>Preserve Word structure and review conversion</summary>
+        <p>Runs in your browser. Preserves raw text and table relationships without guessing headers. This is not a CAPS export or a copy of Word’s layout.</p>
+        <button type="button" id="word-preserve-run">Convert Word to structured HTML</button>
+        <p id="word-preserve-status" role="status"></p>
+        <button type="button" id="word-preserve-html" disabled>Download structured HTML</button>
+        <button type="button" id="word-preserve-audit" disabled>Download full audit JSON</button>
+        <button type="button" id="word-preserve-docx" disabled>Download highlighted Word copy</button>
+        <p>In the review copy, pink marks content not converted and yellow marks changed content. The source stays unchanged.</p>
+        <label>Audit status <select id="word-preserve-filter"><option value="all">All</option><option value="not-converted">Not converted</option><option value="changed">Changed</option><option value="preserved">Preserved</option></select></label>
+        <label>Search audit <input type="search" id="word-preserve-search"></label>
+        <p><button type="button" id="word-preserve-prev" disabled>Previous</button>
+        <button type="button" id="word-preserve-next" disabled>Next</button> <span id="word-preserve-range" aria-live="polite"></span></p>
+        <ol id="word-preserve-results" style="overflow-wrap:anywhere"></ol>
+    </details>
+
+</template>
+<script src="js/word_preservation.js"></script>
+<script src="js/word_preservation_ui.js"></script>
 </body>
 </html>
