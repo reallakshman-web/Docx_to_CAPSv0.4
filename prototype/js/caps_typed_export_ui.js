@@ -5,7 +5,15 @@
     $('caps-explicit-panel').append(panel);
     const message=$('caps-typed-state'), policy=$('caps-typed-policy');
     const buttons=['caps-typed-csv','caps-typed-xlsx','caps-typed-audit'].map($);
-    const wordButton=$('caps-typed-word-review');
+    const wordButton=$('caps-typed-word-review'), originalButton=$('caps-typed-original-review');
+    const originalInput=$('caps-original-docx'), linksInput=$('caps-original-links'), originalStatus=$('caps-original-status');
+    let linking=false;
+    function refreshOriginal(){
+        originalButton.disabled=linking||!pending||!originalInput.files[0]||!linksInput.files[0];
+    }
+    originalInput.onchange=linksInput.onchange=()=>{
+        originalStatus.textContent='';refreshOriginal();
+    };
     let pending=null, generation=0;
     const matchingWord=run=>{
         const word=WordPreservationUI.get();
@@ -13,7 +21,7 @@
     };
     const remove=()=>{
         pending=null;generation++;
-        buttons.forEach(b=>b.disabled=true);wordButton.disabled=true;
+        buttons.forEach(b=>b.disabled=true);wordButton.disabled=true;originalStatus.textContent='';refreshOriginal();
         message.textContent='Run explicit mapping, then apply the current export profile.';
     };
     policy.onchange=remove;
@@ -26,7 +34,7 @@
             if(file.size>1048576)throw Error('Export profile exceeds the allowed size.');
             const evidence=await CapsTypedExport.prepare(preview,await file.text());
             if(attempt!==generation||preview!==CapsMappingUI.get())return;
-            pending={preview,evidence};wordButton.disabled=!matchingWord(pending);
+            pending={preview,evidence};wordButton.disabled=!matchingWord(pending);refreshOriginal();
             message.textContent=evidence.accepted.length+' rows exportable · '+evidence.rejected.length+' rejected · '+
                 evidence.issues.length+' source issues · '+evidence.unclassifiedTables.length+' unmapped tables. '+
                 (evidence.provisional?'Provisional benchmark output, not approved for production. ':'')+
@@ -53,6 +61,31 @@
             run.evidence.outputs={...run.evidence.outputs,[format]:{file:name,digest,rows:run.evidence.accepted.length}};
         }catch(error){if(run===pending)message.textContent=error.message;}
     }
+    originalButton.onclick=async()=>{
+        const run=pending, original=originalInput.files[0], links=linksInput.files[0];
+        if(!run||run.preview!==CapsMappingUI.get()||!original||!links||linking)return;
+        const outputs=run.evidence.outputs;
+        const current=()=>run===pending&&run.preview===CapsMappingUI.get()&&run.evidence.outputs===outputs&&
+            originalInput.files[0]===original&&linksInput.files[0]===links;
+        linking=true;refreshOriginal();originalStatus.textContent='Checking the original Word file and source links.';
+        try{
+            if(!/\.docx$/i.test(original.name)||original.size>32*1024*1024||links.size>8*1024*1024)
+                throw Error('Select a DOCX up to 32 MiB and its JSON source links up to 8 MiB.');
+            const converted=await WordPreservation.convert(await original.arrayBuffer());
+            const report=await converted.review();
+            const transfer=CapsTypedExport.linkOriginalWord(CapsTypedExport.wordTransferEvidence(run.evidence),report,JSON.parse(await links.text()));
+            if(!current())return;
+            const result=await converted.capsHighlighted(transfer,report);
+            if(!current())return;
+            const name=original.name.replace(/\.docx$/i,'');
+            download(name+(run.evidence.provisional?'-provisional':'')+'-CAPS-original-review.docx',result.bytes,
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+            originalStatus.textContent='Original review: '+result.counts.green+' green and '+result.counts.yellow+' yellow text runs. '+
+                (outputs?transfer.unlinked+' exported field occurrences have no original link.':'Download CSV or XLSX first to mark exported values green.');
+        }catch(error){if(current())originalStatus.textContent=error.message;}
+        finally{if(!current()&&run===pending&&!originalStatus.textContent)originalStatus.textContent='Inputs changed; run the original review again.';
+            linking=false;refreshOriginal();}
+    };
     wordButton.onclick=async()=>{
         const run=pending, word=matchingWord(run);
         if(!word||run.preview!==CapsMappingUI.get()){wordButton.disabled=true;return;}

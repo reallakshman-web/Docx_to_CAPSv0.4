@@ -268,6 +268,14 @@
     <button type="button" id="caps-typed-audit" disabled>Download export audit</button>
     <button type="button" id="caps-typed-word-review" disabled>Download Word transfer review</button>
     <p><strong>Yellow:</strong> preserved in HTML, not fully transferred to CAPS. <strong>Green:</strong> directly traced to a downloaded CAPS export. Provisional exports remain provisional.</p>
+    <details id="caps-original-options">
+      <summary>Highlight an original Word document</summary>
+      <p>If the export used the original DOCX, use Download Word transfer review above. If it used a reconstructed document, select the original DOCX and its matching source-link file below. The original is never overwritten.</p>
+      <label>Original Word document <input type="file" id="caps-original-docx" accept=".docx"></label>
+      <label>Source links <input type="file" id="caps-original-links" accept=".json"></label>
+      <button type="button" id="caps-typed-original-review" disabled>Download highlighted original DOCX</button>
+      <p id="caps-original-status" role="status"></p>
+    </details>
   </details>
 </template>
 <script src="js/caps_typed_export.js"></script>
